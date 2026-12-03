@@ -1,12 +1,25 @@
 """Services, metrics and their healthy baselines (SPEC §3.2)."""
 
 from collections.abc import Mapping
-from typing import Final
+from typing import Final, Literal, get_args
 
 from responder.sim.rng import derive_rng
 from responder.types import SimMinute
 
-SERVICES: Final = ("api", "db", "cache", "queue")
+ServiceName = Literal["api", "db", "cache", "queue"]
+MetricName = Literal[
+    "error_rate",
+    "p95_latency_ms",
+    "cpu_pct",
+    "memory_pct",
+    "disk_pct",
+    "connections_used",
+    "restarts",
+    "cert_days_left",
+    "query_p95_ms",
+]
+
+SERVICES: Final[tuple[ServiceName, ...]] = get_args(ServiceName)
 
 METRIC_UNITS: Final[Mapping[str, str]] = {
     "error_rate": "%",

@@ -191,8 +191,25 @@ class World:
         visible.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [deploy for _, _, deploy in visible[:limit]]
 
+    def deploy(self, deploy_id: str) -> Deploy:
+        return self._find_deploy(deploy_id).deploy
+
     def deploy_diff(self, deploy_id: str) -> list[ConfigChange]:
         return list(self._find_deploy(deploy_id).config_diff)
+
+    def config_changed_by(self, service: str) -> str | None:
+        """Deploy behind the latest config change in effect now.
+
+        None when that change was a direct config update, or when there has been no change.
+        """
+        self._check_service(service)
+        source = None
+        for event in self._config_events:
+            if event.effective_from > self.now:
+                break
+            if event.service == service:
+                source = event.source
+        return source
 
     def is_resolved(self, window_min: int = 5) -> bool:
         """True when every fault's alert metric has been on the OK side for `window_min` minutes."""
@@ -268,6 +285,14 @@ class World:
             raise SimError(f"duplicate deploy id {record.deploy.id}")
         if record.deploy.ts > self.now:
             raise SimError(f"deploy {record.deploy.id} is in the future")
+        touched = {c.key for c in record.config_diff} & self._secrets.keys_for(
+            record.deploy.service
+        )
+        if touched:
+            raise SimError(
+                f"deploy {record.deploy.id} changes secret keys {sorted(touched)}; "
+                "secrets are not config"
+            )
         self._deploys.append(record)
         for change in record.config_diff:
             self._add_config_event(

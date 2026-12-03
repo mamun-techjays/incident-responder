@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 SimMinute = int
 """Simulated time, in whole minutes since the scenario started."""
@@ -194,3 +194,43 @@ class ConfigChange(_Frozen):
     key: str = Field(min_length=1)
     old: ConfigValue | None
     new: ConfigValue | None
+
+
+class DeployList(_Frozen):
+    deploys: list[Deploy]
+
+
+class DeployDetail(_Frozen):
+    deploy: Deploy
+    config_diff: list[ConfigChange]
+
+
+ToolOutput = LogResult | MetricSeries | ConfigView | DeployList | DeployDetail
+"""What a read-only tool returns when it succeeds (SPEC §4)."""
+
+ToolErrorCode = Literal["unknown_tool", "invalid_args", "not_found", "output_blocked"]
+
+
+class ToolFailure(_Frozen):
+    """A tool call that produced no result. The model gets this instead of an exception."""
+
+    code: ToolErrorCode
+    message: str
+
+
+class ToolSpec(_Frozen):
+    """A tool as the LLM sees it: a name, what it does, and a JSON schema for its arguments."""
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    description: str = Field(min_length=1)
+    parameters: dict[str, JsonValue]
+
+
+class ToolRecord(_Frozen):
+    """One tool call in a run, successful or not. `id` is what `Evidence.tool_call_id` cites."""
+
+    id: str = Field(pattern=r"^tc_\d+$")
+    tool: str  # the name the model asked for, even if no such tool exists
+    args: dict[str, JsonValue]  # the arguments exactly as the model sent them
+    sim_min: SimMinute  # world time when the call ran
+    result: ToolOutput | ToolFailure

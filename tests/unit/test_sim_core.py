@@ -2,11 +2,19 @@
 
 import ast
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 from responder.errors import SimError
 from responder.sim.clock import SimClock
+from responder.sim.metrics import (
+    METRIC_UNITS,
+    SERVICE_METRICS,
+    SERVICES,
+    MetricName,
+    ServiceName,
+)
 from responder.sim.rng import derive_rng
 
 SIM_DIR = Path(__file__).resolve().parents[2] / "src" / "responder" / "sim"
@@ -58,3 +66,10 @@ def test_sim_uses_no_wall_clock_or_global_random(path: Path) -> None:
             and node.value.id == "random"
         ):
             assert node.attr == "Random", f"{path}: global random.{node.attr}"
+
+
+def test_service_and_metric_literals_match_the_tables() -> None:
+    assert get_args(ServiceName) == SERVICES
+    assert set(SERVICE_METRICS) == set(SERVICES)
+    assert set(METRIC_UNITS) == set(get_args(MetricName))
+    assert {m for metrics in SERVICE_METRICS.values() for m in metrics} == set(METRIC_UNITS)

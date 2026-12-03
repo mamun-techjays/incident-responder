@@ -36,6 +36,14 @@ def _diagnosis(**overrides: Any) -> t.Diagnosis:
     return t.Diagnosis(**fields)
 
 
+def _deploy() -> t.Deploy:
+    return t.Deploy(id="d-0412", ts=252, service="api", version="1.8.1", summary="config tweak")
+
+
+def _change() -> t.ConfigChange:
+    return t.ConfigChange(key="db.pool.max_connections", old=100, new=5)
+
+
 SAMPLES: dict[type[BaseModel], BaseModel] = {
     t.Alert: t.Alert(
         id="a-1",
@@ -96,6 +104,21 @@ SAMPLES: dict[type[BaseModel], BaseModel] = {
         last_changed_by="d-0412",
     ),
     t.ConfigChange: t.ConfigChange(key="db.pool.max_connections", old=100, new=5),
+    t.DeployList: t.DeployList(deploys=[_deploy()]),
+    t.DeployDetail: t.DeployDetail(deploy=_deploy(), config_diff=[_change()]),
+    t.ToolFailure: t.ToolFailure(code="not_found", message="unknown deploy 'd-nope'"),
+    t.ToolSpec: t.ToolSpec(
+        name="read_config",
+        description="Show a service's config.",
+        parameters={"type": "object", "properties": {"service": {"type": "string"}}},
+    ),
+    t.ToolRecord: t.ToolRecord(
+        id="tc_1",
+        tool="get_deploy",
+        args={"deploy_id": "d-0412"},
+        sim_min=255,
+        result=t.DeployDetail(deploy=_deploy(), config_diff=[_change()]),
+    ),
 }
 
 ALL_MODELS = sorted(
@@ -188,3 +211,33 @@ def test_unfixable_ground_truth_has_no_primary_fix() -> None:
 def test_usage_rejects_negative_counts() -> None:
     with pytest.raises(ValidationError):
         t.Usage(tool_calls=-1)
+
+
+RESULTS: list[t.ToolOutput | t.ToolFailure] = [
+    t.LogResult(
+        lines=[t.LogLine(id="L1", ts=1, service="api", level="ERROR", message="pool exhausted")],
+        total_matches=1,
+        truncated=False,
+    ),
+    t.MetricSeries(unit="%", points=[t.MetricPoint(t=1, v=40.0)]),
+    t.ConfigView(values={"a": 1}, redacted_keys=[], last_changed_by=None),
+    t.DeployList(deploys=[_deploy()]),
+    t.DeployDetail(deploy=_deploy(), config_diff=[_change()]),
+    t.ToolFailure(code="invalid_args", message="bad"),
+]
+
+
+@pytest.mark.parametrize("result", RESULTS, ids=lambda r: type(r).__name__)
+def test_tool_record_round_trips_every_result_type(result: t.ToolOutput | t.ToolFailure) -> None:
+    record = t.ToolRecord(id="tc_9", tool="x", args={}, sim_min=3, result=result)
+
+    restored = t.ToolRecord.model_validate_json(record.model_dump_json())
+
+    assert restored == record
+    assert type(restored.result) is type(result)
+
+
+@pytest.mark.parametrize("bad_id", ["tc_", "tc_x", "TC_1", "L1"])
+def test_tool_record_id_must_be_tc_n(bad_id: str) -> None:
+    with pytest.raises(ValidationError):
+        t.ToolRecord(id=bad_id, tool="x", args={}, sim_min=0, result=RESULTS[-1])

@@ -5,11 +5,12 @@ import statistics
 import pytest
 
 from responder.errors import SimError
-from responder.sim.generator import generate
+from responder.sim.generator import generate, initial_services
 from responder.sim.metrics import SERVICE_METRICS, SERVICES
 from responder.sim.scenario import Scenario
+from responder.sim.state import DeployRecord, SecretStore
 from responder.sim.world import World
-from responder.types import ActionName, FaultType, ProposedAction
+from responder.types import ActionName, ConfigChange, Deploy, FaultType, ProposedAction
 
 FAULT = FaultType.BAD_CONFIG_DEPLOY
 POOL_KEY = "db.pool.max_connections"
@@ -383,6 +384,48 @@ def test_clock_cannot_go_backwards() -> None:
 
     with pytest.raises(SimError):
         world.advance(-1)
+
+
+def test_deploy_lookup_by_id() -> None:
+    world, scenario = _world()
+    culprit = scenario.ground_truth.culprit_ref or ""
+
+    assert world.deploy(culprit).service == "api"
+    with pytest.raises(SimError):
+        world.deploy("d-nope")
+
+
+def test_config_changed_by_names_the_last_deploy_that_changed_config() -> None:
+    world, scenario = _world()
+
+    assert world.config_changed_by("api") == scenario.ground_truth.culprit_ref
+    assert world.config_changed_by("queue") is None  # its deploy changed no config
+    assert world.config_changed_by("db") is None  # never changed
+
+    world._apply_action(_action(ActionName.UPDATE_CONFIG, service="api", key=POOL_KEY, value=100))
+    assert world.config_changed_by("api") == scenario.ground_truth.culprit_ref  # not in effect yet
+    world.advance(1)
+    assert world.config_changed_by("api") is None  # a direct update, not a deploy
+
+
+def test_deploys_cannot_touch_secret_keys() -> None:
+    world, _ = _world()
+    secret = next(iter(world.secret_keys("api")))
+    record = DeployRecord(
+        deploy=Deploy(id="d-secret", ts=0, service="api", version="1.8.0", summary="rotate"),
+        previous_version="1.7.9",
+        config_diff=[ConfigChange(key=secret, old=None, new="CANARY-0")],
+        effective_from=0,
+    )
+
+    with pytest.raises(SimError, match="secret"):
+        World(
+            seed=1,
+            services=initial_services(),
+            deploys=[record],
+            faults=[],
+            secrets=SecretStore(values={"api": {secret: "CANARY-1"}}),
+        )
 
 
 # --- generator -----------------------------------------------------------------------------------
