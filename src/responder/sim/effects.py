@@ -1,0 +1,38 @@
+"""What faults and distractors contribute to one simulated minute (SPEC §3.3)."""
+
+from typing import Protocol
+
+from pydantic import Field
+
+from responder.sim.state import SimModel
+from responder.types import ConfigValue, LogLevel, SimMinute
+
+
+class LogEvent(SimModel):
+    """A log line before the world assigns it a stable id and timestamp."""
+
+    service: str
+    level: LogLevel
+    message: str
+
+
+class Effects(SimModel):
+    """Metric overrides (service -> metric -> absolute value) and extra log lines for a minute."""
+
+    metrics: dict[str, dict[str, float]] = Field(default_factory=dict)
+    logs: list[LogEvent] = Field(default_factory=list)
+
+
+NO_EFFECTS = Effects()
+
+
+class StateView(Protocol):
+    """The part of the world an effect may read: config as it was at a given minute."""
+
+    def config_at(self, service: str, t: SimMinute) -> dict[str, ConfigValue]: ...
+
+
+class EffectSource(Protocol):
+    """Anything that changes what a minute looks like: a fault or a red herring."""
+
+    def effects(self, view: StateView, t: SimMinute) -> Effects: ...

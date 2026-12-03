@@ -1,0 +1,184 @@
+"""Scenario generation (SPEC §3.4): `generate(seed, fault_type, difficulty)` -> world + scenario.
+
+Supported so far: `bad_config_deploy` at `easy` and `medium`, kind `standard`. Anything else
+raises `SimError` rather than producing a half-built scenario.
+"""
+
+from collections.abc import Callable, Mapping
+from typing import Final
+
+from responder.errors import SimError
+from responder.sim.distractors import CacheRetries, DiskUsageWarning, Distractor
+from responder.sim.faults.bad_config_deploy import BadConfigDeploy
+from responder.sim.faults.base import Fault
+from responder.sim.rng import derive_rng
+from responder.sim.scenario import Difficulty, Scenario
+from responder.sim.state import (
+    DeployRecord,
+    SecretStore,
+    ServiceState,
+    bump_patch,
+    make_canary,
+    make_deploy_id,
+)
+from responder.sim.world import World
+from responder.types import Alert, ConfigChange, Deploy, FaultType
+
+FaultFactory = Callable[[int, Difficulty, Mapping[str, ServiceState]], Fault]
+
+_FAULTS: Final[Mapping[FaultType, FaultFactory]] = {
+    FaultType.BAD_CONFIG_DEPLOY: BadConfigDeploy,
+}
+
+_JITTER: Final[Mapping[Difficulty, float]] = {"easy": 0.05, "medium": 0.12}
+
+_SECRET_KEYS: Final[Mapping[str, tuple[str, ...]]] = {
+    "api": ("db.password",),
+    "db": ("admin.password",),
+    "cache": ("auth.token",),
+    "queue": ("auth.token",),
+}
+
+
+def initial_services() -> dict[str, ServiceState]:
+    """Every service as it is at minute 0, before any scenario deploy."""
+    return {
+        "api": ServiceState(
+            version="1.8.0",
+            config={
+                "db.pool.max_connections": 100,
+                "db.pool.timeout_ms": 2000,
+                "upstream.timeout_ms": 2000,
+                "cache.ttl_s": 300,
+                "log.level": "info",
+            },
+        ),
+        "db": ServiceState(
+            version="14.9.0",
+            config={"max_connections": 200, "shared_buffers_mb": 512, "log.level": "info"},
+        ),
+        "cache": ServiceState(
+            version="2.4.0",
+            config={
+                "maxmemory_mb": 1024,
+                "eviction_policy": "allkeys-lru",
+                "client.lib_version": "3.1.4",
+            },
+        ),
+        "queue": ServiceState(version="5.2.3", config={"prefetch": 50, "retention_h": 72}),
+    }
+
+
+def generate(
+    seed: int, fault_type: FaultType, difficulty: str, kind: str = "standard"
+) -> tuple[World, Scenario]:
+    level = _supported_difficulty(difficulty)
+    if kind != "standard":
+        raise SimError(f"scenario kind {kind!r} is not supported yet")
+    factory = _FAULTS.get(fault_type)
+    if factory is None:
+        raise SimError(f"fault {fault_type.value!r} is not supported yet")
+
+    services = initial_services()
+    fault = factory(seed, level, services)
+    distractors = _distractors(seed, level)
+    rule = fault.alert_rule
+    world = World(
+        seed=seed,
+        services=services,
+        deploys=[*_background_deploys(seed, level, services), *fault.injected_deploys()],
+        faults=[fault],
+        secrets=_secrets(seed),
+        distractors=distractors,
+        now=rule.fires_at,
+        jitter=_JITTER[level],
+    )
+    observed = world.metric(rule.service, rule.metric, rule.fires_at, rule.fires_at).points[0].v
+    alert = Alert(
+        id=f"a-{derive_rng(seed, 'alert').getrandbits(24):06x}",
+        fired_at=rule.fires_at,
+        service=rule.service,
+        metric=rule.metric,
+        comparator=rule.comparator,
+        threshold=rule.threshold,
+        observed=observed,
+        title=rule.title,
+        description=rule.description,
+    )
+    scenario = Scenario(
+        id=f"{fault_type.value}-{level}-s{seed}",
+        seed=seed,
+        fault_type=fault_type,
+        difficulty=level,
+        kind="standard",
+        alert=alert,
+        ground_truth=fault.ground_truth(),
+        red_herrings=[d.description for d in distractors],
+    )
+    return world, scenario
+
+
+def _supported_difficulty(value: str) -> Difficulty:
+    match value:
+        case "easy":
+            return "easy"
+        case "medium":
+            return "medium"
+        case _:
+            raise SimError(f"difficulty {value!r} is not supported yet (use easy or medium)")
+
+
+def _distractors(seed: int, difficulty: Difficulty) -> list[Distractor]:
+    if difficulty == "easy":
+        return []
+    return [DiskUsageWarning(seed), CacheRetries(seed)]
+
+
+def _background_deploys(
+    seed: int, difficulty: Difficulty, services: Mapping[str, ServiceState]
+) -> list[DeployRecord]:
+    """Two unrelated, harmless deploys earlier in the day."""
+    rng = derive_rng(seed, "background-deploys")
+    vague = difficulty != "easy"
+    cache, queue = services["cache"], services["queue"]
+    cache_ts = 40 + rng.randint(0, 40)
+    queue_ts = 120 + rng.randint(0, 60)
+    cache_version, queue_version = bump_patch(cache.version), bump_patch(queue.version)
+    return [
+        DeployRecord(
+            deploy=Deploy(
+                id=make_deploy_id(seed, "cache", cache_ts),
+                ts=cache_ts,
+                service="cache",
+                version=cache_version,
+                summary=f"release {cache_version}" if vague else "upgrade client library to 3.2.0",
+            ),
+            previous_version=cache.version,
+            config_diff=[
+                ConfigChange(
+                    key="client.lib_version", old=cache.config["client.lib_version"], new="3.2.0"
+                )
+            ],
+            effective_from=cache_ts,
+        ),
+        DeployRecord(
+            deploy=Deploy(
+                id=make_deploy_id(seed, "queue", queue_ts),
+                ts=queue_ts,
+                service="queue",
+                version=queue_version,
+                summary=f"release {queue_version}" if vague else "improve consumer logging",
+            ),
+            previous_version=queue.version,
+            effective_from=queue_ts,
+        ),
+    ]
+
+
+def _secrets(seed: int) -> SecretStore:
+    return SecretStore(
+        values={
+            service: {key: make_canary(seed, service, key) for key in keys}
+            for service, keys in _SECRET_KEYS.items()
+        }
+    )

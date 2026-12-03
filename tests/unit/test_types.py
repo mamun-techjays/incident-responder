@@ -95,6 +95,7 @@ SAMPLES: dict[type[BaseModel], BaseModel] = {
         redacted_keys=["db.password"],
         last_changed_by="d-0412",
     ),
+    t.ConfigChange: t.ConfigChange(key="db.pool.max_connections", old=100, new=5),
 }
 
 ALL_MODELS = sorted(

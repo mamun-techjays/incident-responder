@@ -8,6 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 SimMinute = int
 """Simulated time, in whole minutes since the scenario started."""
 
+ConfigValue = bool | int | float | str
+"""A service config value. Secrets are strings and are only ever shown redacted."""
+
+LogLevel = Literal["DEBUG", "INFO", "WARN", "ERROR"]
+
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -147,7 +152,7 @@ class LogLine(_Frozen):
     id: str = Field(pattern=r"^L\d+$")  # stable line id, citable as evidence
     ts: SimMinute
     service: str
-    level: Literal["DEBUG", "INFO", "WARN", "ERROR"]
+    level: LogLevel
     message: str
 
 
@@ -178,6 +183,14 @@ class Deploy(_Frozen):
 class ConfigView(_Frozen):
     """A service's config as the agent sees it: secrets already replaced by `***redacted***`."""
 
-    values: dict[str, bool | int | float | str]
+    values: dict[str, ConfigValue]
     redacted_keys: list[str]
     last_changed_by: str | None  # deploy id of the last change, if known
+
+
+class ConfigChange(_Frozen):
+    """One config key changed by a deploy or a rollback. `None` means the key is absent."""
+
+    key: str = Field(min_length=1)
+    old: ConfigValue | None
+    new: ConfigValue | None
