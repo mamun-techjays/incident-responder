@@ -26,18 +26,18 @@ Python 3.12, `uv`, Pydantic v2, LangGraph (agent loop), LiteLLM (model routing),
 
 ## Commands
 ```bash
-make setup        # uv sync, install pre-commit hooks
-make ci           # lint + typecheck + unit + integration (no network, no API keys)
-make test         # pytest -q (fast tests only)
-make lint         # ruff check + ruff format --check
-make typecheck    # mypy src
-make eval-smoke   # 10 scenarios with a real model (needs API key, costs money)
-make eval         # full suite for one model: make eval MODEL=<alias>
-make eval-gate    # fail if metrics fall below evals/thresholds.yaml
-make ui           # local Streamlit UI: run or replay an incident (ADR-0002)
+just setup        # uv sync, install pre-commit hooks
+just ci           # lint + typecheck + unit + integration (no network, no API keys)
+just test         # pytest -q (fast tests only)
+just lint         # ruff check + ruff format --check
+just typecheck    # mypy src
+just eval-smoke   # 10 scenarios with a real model (needs API key, costs money)
+just eval         # one suite split for one model: just eval <alias> [dev|test]
+just eval-gate    # fail if metrics fall below evals/thresholds.yaml
+just ui           # local Streamlit UI: run or replay an incident (ADR-0002)
 uv run responder --help
 ```
-If a command above does not exist yet, creating it is part of task T0.2 in the plan (`make ui` is created in T1.7).
+If a command above does not exist yet, creating it is part of task T0.2 in the plan (`just ui` is created in T1.7).
 
 ## How to work (autonomous loop)
 1. Open `docs/PROGRESS.md`, pick the first unchecked task whose dependencies are done.
@@ -45,7 +45,7 @@ If a command above does not exist yet, creating it is part of task T0.2 in the p
 3. **Plan first**: write a short plan (files to touch, tests to add) before editing. For anything touching more than ~5 files, show the plan and proceed unless it conflicts with a hard rule.
 4. **Tests first** where practical (see `docs/ENGINEERING.md` Part B). Make them fail, then implement.
 5. Keep changes small: one task = one focused change set and one commit (Conventional Commits, e.g. `feat(sim): add bad_config_deploy fault`).
-6. Run `make ci`. Do not mark a task done while it fails. Never skip or weaken a test to make it pass.
+6. Run `just ci`. Do not mark a task done while it fails. Never skip or weaken a test to make it pass.
 7. Update `docs/PROGRESS.md` (tick the task, add notes, record blockers) and any doc whose contract you changed.
 8. Continue to the next task. Stop at each milestone gate (M1, M2, M3) and summarize.
 
@@ -60,7 +60,7 @@ If a command above does not exist yet, creating it is part of task T0.2 in the p
 Type-hinted, small pure functions, dependency injection for LLM/clock/world, deterministic seeds, no global state, no `print` outside `cli.py`, errors are typed and never swallowed. Full rules: `docs/ENGINEERING.md`.
 
 ## Definition of done (any task)
-Acceptance criteria met · tests added and green · `make ci` green · docs updated · `PROGRESS.md` updated · no hard rule violated.
+Acceptance criteria met · tests added and green · `just ci` green · docs updated · `PROGRESS.md` updated · no hard rule violated.
 
 ## Slash commands
 `/next-task` pick up and execute the next task · `/run-evals` run and summarize evals · `/review` self-review the working tree before commit.

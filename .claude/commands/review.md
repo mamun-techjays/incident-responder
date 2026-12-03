@@ -9,4 +9,4 @@ Review `git diff` (staged and unstaged) as a strict reviewer. Check, in order:
 4. **Guidelines** in `docs/ENGINEERING.md` (Part A coding, Part C security): types, small functions, dependency injection, determinism, error handling, logging.
 5. **Scope**: nothing unrelated to the task; no speculative features.
 
-Output a short list: BLOCKERS (must fix), SHOULD FIX, NITS. Then fix the blockers and re-run `make ci`.
+Output a short list: BLOCKERS (must fix), SHOULD FIX, NITS. Then fix the blockers and re-run `just ci`.
