@@ -64,6 +64,23 @@ def test_every_call_is_recorded_with_sequential_ids(
     assert first.args == {"service": "api"}
 
 
+def test_a_rejected_call_is_recorded_in_sequence_without_running(
+    setup: tuple[ToolRunner, World, Scenario],
+) -> None:
+    runner, _, _ = setup
+    _call(runner, "read_config", service="api")
+
+    rejected = runner.reject("search_logs", "arguments were not a JSON object")
+
+    assert rejected.id == "tc_2"
+    assert rejected.tool == "search_logs"
+    assert rejected.args == {}
+    assert rejected.result == ToolFailure(
+        code="invalid_args", message="arguments were not a JSON object"
+    )
+    assert runner.records[-1] == rejected
+
+
 def test_unknown_tool_is_a_typed_failure(setup: tuple[ToolRunner, World, Scenario]) -> None:
     runner, _, _ = setup
 

@@ -82,12 +82,24 @@ class ToolRunner:
         return tuple(self._records)
 
     def call(self, name: str, args: Mapping[str, JsonValue]) -> ToolRecord:
+        return self._record(name, args, self._run(name, args))
+
+    def reject(self, name: str, message: str) -> ToolRecord:
+        """Record a call that was refused before running, e.g. its arguments were not JSON.
+
+        It still gets the next id, so the model can see the failure and correct the call.
+        """
+        return self._record(name, {}, ToolFailure(code="invalid_args", message=message))
+
+    def _record(
+        self, name: str, args: Mapping[str, JsonValue], result: ToolOutput | ToolFailure
+    ) -> ToolRecord:
         record = ToolRecord(
             id=f"tc_{len(self._records) + 1}",
             tool=name,
             args=dict(args),
             sim_min=self._world.now,
-            result=self._run(name, args),
+            result=result,
         )
         self._records.append(record)
         return record

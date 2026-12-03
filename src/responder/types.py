@@ -90,8 +90,11 @@ class VerifyResult(_Frozen):
     window_minutes: int = Field(ge=1)
 
 
+EscalationReason = Literal["budget", "denied", "unverified", "unknown_cause", "guardrail"]
+
+
 class EscalationReport(_Frozen):
-    reason: Literal["budget", "denied", "unverified", "unknown_cause", "guardrail"]
+    reason: EscalationReason
     tried: list[str]
     evidence: list[Evidence]
     summary: str

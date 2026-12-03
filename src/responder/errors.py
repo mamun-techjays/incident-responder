@@ -1,11 +1,13 @@
 """Typed errors (ENGINEERING A4). All in one module; catch narrowly, never swallow."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from responder.types import ToolErrorCode
 
 if TYPE_CHECKING:
     from responder.llm.client import LLMResponse
+
+BudgetLimit = Literal["max_tool_calls", "max_llm_calls", "max_tokens", "max_cost_usd"]
 
 
 class ResponderError(Exception):
@@ -42,3 +44,15 @@ class StructuredOutputError(LLMError):
     def __init__(self, message: str, response: "LLMResponse") -> None:
         super().__init__(message)
         self.response = response
+
+
+class BudgetExceeded(ResponderError):
+    """A run hit one of its budgets (SPEC §5.8). The agent escalates with reason "budget"."""
+
+    def __init__(self, limit: BudgetLimit, used: float, allowed: float) -> None:
+        super().__init__(f"budget exceeded: {limit} (used {used:g} of {allowed:g})")
+        self.limit: BudgetLimit = limit
+
+
+class AgentError(ResponderError):
+    """The agent graph reached a state its routing rules out: a bug, not a model failure."""
