@@ -9,7 +9,7 @@ import pytest
 from click.testing import Result
 from typer.testing import CliRunner
 
-from responder import cli
+from responder import cli, settings
 from responder.cli import app, printable
 from responder.config import BudgetConfig, load_agent_config
 from responder.llm.fake import FakeLLM
@@ -118,7 +118,7 @@ def test_unsupported_difficulty_is_a_usage_error(tmp_path: Path) -> None:
 def test_a_failed_model_call_prints_one_line_and_no_traceback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "scripted_llm", lambda: FakeLLM([], alias="fake"))
+    monkeypatch.setattr(settings, "scripted_llm", lambda: FakeLLM([], alias="fake"))
 
     result = _invoke(tmp_path, *RUN)
 

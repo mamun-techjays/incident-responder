@@ -16,7 +16,6 @@ Exit codes: 0 the run finished (an escalation is a valid outcome); 2 a usage, co
 or model-call error; 3 the run stopped on a budget.
 """
 
-import os
 import re
 from enum import StrEnum
 from pathlib import Path
@@ -27,11 +26,11 @@ import typer
 from responder.agent.evidence import describe_ref
 from responder.agent.nodes.escalate import tried_steps
 from responder.agent.nodes.finalize import describe_action
-from responder.agent.scripted import SCRIPTED_MODEL, scripted_llm
-from responder.config import DEFAULT_ENV_PATH, load_agent_config, load_env_file, load_models_config
+from responder.config import DEFAULT_ENV_PATH, load_agent_config, load_env_file
 from responder.errors import ConfigError, LLMError, SimError
 from responder.incident import IncidentRun, ModelInfo, run_incident
 from responder.llm.client import LLMClient
+from responder.settings import offline, open_model, trace_dir
 from responder.sim.generator import SUPPORTED_DIFFICULTIES, SUPPORTED_FAULTS, generate
 from responder.sim.scenario import Difficulty, Scenario
 from responder.sim.world import World
@@ -39,8 +38,6 @@ from responder.types import FaultType, Outcome, RunResult
 
 EXIT_USAGE: Final = 2
 EXIT_BUDGET: Final = 3
-DEFAULT_TRACE_DIR: Final = "traces"
-FAKE_LLM: Final = "fake"
 
 _WHITESPACE: Final = re.compile(r"[\t\n\r]")
 _CONTROL: Final = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -145,7 +142,7 @@ def run(
         agent_config = load_agent_config()
         llm, info = _model(model)
         world, scenario = _generate(seed, fault, difficulty)
-        incident = run_incident(world, scenario, llm, info, agent_config, trace_dir=_trace_dir())
+        incident = run_incident(world, scenario, llm, info, agent_config, trace_dir=trace_dir())
     except (ConfigError, SimError, LLMError) as exc:
         _fail(exc)
     _print_run(incident, info)
@@ -155,23 +152,9 @@ def run(
 
 
 def _model(alias: str | None) -> tuple[LLMClient, ModelInfo]:
-    choice = os.environ.get("RESPONDER_LLM", "")
-    if choice == FAKE_LLM:
-        if alias is not None:
-            typer.echo("note: RESPONDER_LLM=fake, so the offline scripted model runs, not --model.")
-        return scripted_llm(), SCRIPTED_MODEL
-    if choice:
-        raise ConfigError(f"RESPONDER_LLM must be {FAKE_LLM!r} or empty, not {choice!r}")
-    # Imported here: loading litellm takes a second, and only real model runs need it.
-    from responder.llm.litellm_client import LiteLLMClient
-
-    client = LiteLLMClient(alias, load_models_config())
-    info = ModelInfo(
-        alias=client.alias,
-        model=client.config.model,
-        reasoning_effort=client.config.reasoning_effort,
-    )
-    return client, info
+    if alias is not None and offline():
+        typer.echo("note: RESPONDER_LLM=fake, so the offline scripted model runs, not --model.")
+    return open_model(alias)
 
 
 def _generate(seed: int, fault: FaultType, difficulty: str) -> tuple[World, Scenario]:
@@ -179,10 +162,6 @@ def _generate(seed: int, fault: FaultType, difficulty: str) -> tuple[World, Scen
         return generate(seed, fault, difficulty)
     except SimError as exc:
         _fail(exc)
-
-
-def _trace_dir() -> Path:
-    return Path(os.environ.get("RESPONDER_TRACE_DIR") or DEFAULT_TRACE_DIR)
 
 
 def _fail(exc: Exception) -> NoReturn:

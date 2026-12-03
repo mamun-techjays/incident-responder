@@ -28,6 +28,7 @@ from responder.types import (
     Diagnosis,
     LogResult,
     MetricSeries,
+    SimMinute,
     ToolFailure,
     ToolRecord,
 )
@@ -93,23 +94,42 @@ def evidence_problems(diagnosis: Diagnosis, records: Sequence[ToolRecord]) -> li
     return problems
 
 
-def _describe_metric(ref: str, args: Mapping[str, JsonValue], series: MetricSeries) -> str | None:
+def metric_window(
+    ref: str, args: Mapping[str, JsonValue], series: MetricSeries
+) -> tuple[SimMinute, SimMinute] | None:
+    """The first and last minute a metric `ref` cites in `series`, or None if it cites nothing.
+
+    `series` is the result of a `get_metrics` call made with `args`. A ref without `@` cites the
+    whole series; `@t` cites the point at minute `t`; `@start-end` cites a window inside the
+    points that holds at least one of them.
+    """
     match = _METRIC_REF.fullmatch(ref)
     if match is None or not series.points:
         return None
     if (match["service"], match["metric"]) != (args.get("service"), args.get("metric")):
         return None
     times = [point.t for point in series.points]
-    start = int(match["start"]) if match["start"] is not None else min(times)
-    end = int(match["end"]) if match["end"] is not None else start
     if match["start"] is None:
-        end = max(times)
+        return min(times), max(times)
+    start = int(match["start"])
+    end = int(match["end"]) if match["end"] is not None else start
     if start == end:
-        point = next((p for p in series.points if p.t == start), None)
-        return f"{point.v:g} {series.unit} at minute {start}" if point else None
+        return (start, end) if start in times else None
     if not (min(times) <= start < end <= max(times)):
         return None
+    if not any(start <= t <= end for t in times):  # a window between two sparse points
+        return None
+    return start, end
+
+
+def _describe_metric(ref: str, args: Mapping[str, JsonValue], series: MetricSeries) -> str | None:
+    window = metric_window(ref, args, series)
+    if window is None:
+        return None
+    start, end = window
     values = [p.v for p in series.points if start <= p.t <= end]
+    if start == end:
+        return f"{values[0]:g} {series.unit} at minute {start}"
     return (
         f"{values[0]:g} to {values[-1]:g} {series.unit}, max {max(values):g}, minutes {start}-{end}"
     )

@@ -1,0 +1,9 @@
+# Streamlit settings for `just ui` (ADR-0002): a local tool, not a hosted service.
+
+[server]
+# Listen on this machine only. Unset, Streamlit listens on every network interface.
+address = "localhost"
+
+[browser]
+# Send no usage statistics: the UI talks to nothing but this machine.
+gatherUsageStats = false

@@ -14,9 +14,9 @@ from responder.agent.prompts import PROMPT_VERSION
 from responder.agent.scripted import SCRIPTED_MODEL, scripted_llm
 from responder.config import AgentConfig, BudgetConfig, load_agent_config
 from responder.errors import LLMError
-from responder.incident import IncidentRun, ModelInfo, run_incident
+from responder.incident import IncidentRun, ModelInfo, new_run_id, run_incident
 from responder.llm.fake import FakeLLM
-from responder.observability.trace import MemorySink, TraceEvent, read_trace
+from responder.observability.trace import MemorySink, TraceEvent, is_valid_run_id, read_trace
 from responder.sim.generator import generate
 from responder.types import FaultType, Outcome, RunResult
 
@@ -167,6 +167,23 @@ def test_run_ids_must_be_safe_file_names(tmp_path: Path) -> None:
             trace_dir=tmp_path,
             run_id="../escape",
         )
+
+
+@pytest.mark.parametrize(
+    ("run_id", "valid"),
+    [
+        (RUN_ID, True),
+        (new_run_id(), True),
+        ("a" * 64, True),
+        ("a" * 65, False),
+        ("../escape", False),
+        ("-leading-dash", False),
+        ("has space", False),
+        ("", False),
+    ],
+)
+def test_is_valid_run_id(run_id: str, valid: bool) -> None:
+    assert is_valid_run_id(run_id) is valid
 
 
 def _assert_nodes_pair_up(events: list[TraceEvent]) -> None:

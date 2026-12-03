@@ -27,6 +27,10 @@ lint:
 typecheck:
     uv run mypy
 
+# Local Streamlit UI: run an incident or replay a saved trace (ADR-0002)
+ui:
+    uv run streamlit run src/responder/ui/app.py
+
 # 10 dev scenarios with a real model (needs an API key; costs money). Works from T3.2.
 eval-smoke model="primary":
     uv run responder eval --suite v1 --split dev --model {{model}} --limit 10

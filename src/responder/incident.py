@@ -6,14 +6,12 @@ tool events, then `run_end` with the result. If the run fails with a `ResponderE
 still ends with `run_end` naming the error, and the error propagates.
 """
 
-import re
 import secrets
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
 
 from responder.agent.deps import make_deps
 from responder.agent.graph import run_agent
@@ -22,13 +20,17 @@ from responder.agent.state import AgentState
 from responder.config import AgentConfig
 from responder.errors import AgentError, ResponderError
 from responder.llm.client import LLMClient
-from responder.observability.trace import JsonlSink, Tracer, TraceSink, TracingLLM
+from responder.observability.trace import (
+    JsonlSink,
+    Tracer,
+    TraceSink,
+    TracingLLM,
+    is_valid_run_id,
+)
 from responder.sim.scenario import Scenario
 from responder.sim.view import WorldView
 from responder.sim.world import World
 from responder.types import RunResult
-
-_RUN_ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +73,7 @@ def run_incident(
     never reaches it.
     """
     run_id = run_id or new_run_id()
-    if _RUN_ID.fullmatch(run_id) is None:
+    if not is_valid_run_id(run_id):
         raise ValueError(f"run_id {run_id!r} must be letters, digits, '-' or '_' (max 64)")
     view = WorldView(world)
     path = trace_dir / f"{run_id}.jsonl"

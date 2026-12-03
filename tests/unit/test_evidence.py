@@ -3,7 +3,7 @@ exist in the run's tool records."""
 
 import pytest
 
-from responder.agent.evidence import describe_ref, evidence_problems, ref_in_record
+from responder.agent.evidence import describe_ref, evidence_problems, metric_window, ref_in_record
 from responder.types import (
     ConfigChange,
     ConfigView,
@@ -164,3 +164,47 @@ def test_describe_ref_shows_what_a_citation_points_at(
     record: ToolRecord, ref: str, shown: str | None
 ) -> None:
     assert describe_ref(ref, record) == shown
+
+
+SPARSE = _record(
+    7,
+    "get_metrics",
+    MetricSeries(unit="%", points=[MetricPoint(t=t, v=float(t)) for t in (0, 10, 20)]),
+    service="api",
+    metric="error_rate",
+    start_min=0,
+    end_min=20,
+    step_min=10,
+)
+
+
+def _series(record: ToolRecord) -> MetricSeries:
+    assert isinstance(record.result, MetricSeries)
+    return record.result
+
+
+@pytest.mark.parametrize(
+    ("ref", "window"),
+    [
+        ("api.error_rate", (240, 260)),
+        ("api.error_rate@250", (250, 250)),
+        ("api.error_rate@245-255", (245, 255)),
+        ("api.error_rate@239-250", None),  # starts before the points
+        ("api.error_rate@255-250", None),  # backwards
+        ("api.error_rate@261", None),
+        ("db.error_rate@250", None),  # another service than the call asked for
+        ("api.latency_p95_ms", None),
+        ("L42", None),
+    ],
+)
+def test_metric_window_is_the_minutes_a_metric_ref_cites(
+    ref: str, window: tuple[int, int] | None
+) -> None:
+    assert metric_window(ref, METRIC.args, _series(METRIC)) == window
+
+
+def test_a_window_between_sparse_points_cites_nothing() -> None:
+    """Regression: a window holding no point used to raise IndexError inside the evidence check."""
+    assert metric_window("api.error_rate@3-7", SPARSE.args, _series(SPARSE)) is None
+    assert describe_ref("api.error_rate@3-7", SPARSE) is None
+    assert describe_ref("api.error_rate@5-15", SPARSE) == "10 to 10 %, max 10, minutes 5-15"

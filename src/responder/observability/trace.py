@@ -9,6 +9,7 @@ happened.
 """
 
 import json
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -39,6 +40,13 @@ EventType = Literal[
 ]
 
 WITHHELD: Final = "the payload contained secret material and was not written"
+
+_RUN_ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def is_valid_run_id(run_id: str) -> bool:
+    """Up to 64 letters, digits, '-' or '_', starting with a letter or digit: a safe file name."""
+    return _RUN_ID.fullmatch(run_id) is not None
 
 
 class TraceEvent(BaseModel):
