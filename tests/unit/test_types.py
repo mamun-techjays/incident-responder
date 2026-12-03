@@ -1,0 +1,189 @@
+"""Core shared types (T1.1, SPEC §2): frozen, extra="forbid", JSON round-trip, invariants."""
+
+import inspect
+from typing import Any
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from responder import types as t
+
+
+def _fix() -> t.ProposedAction:
+    return t.ProposedAction(
+        action=t.ActionName.ROLLBACK_DEPLOY,
+        params={"deploy_id": "d-0412"},
+        rationale="The deploy at minute 252 cut the pool size to 5.",
+    )
+
+
+def _evidence() -> t.Evidence:
+    return t.Evidence(
+        tool_call_id="tc_3", ref="L412", claim="Pool exhausted right after the deploy."
+    )
+
+
+def _diagnosis(**overrides: Any) -> t.Diagnosis:
+    fields: dict[str, Any] = {
+        "category": t.FaultType.BAD_CONFIG_DEPLOY,
+        "culprit_service": "api",
+        "summary": "Deploy d-0412 lowered db.pool.max_connections from 100 to 5.",
+        "evidence": [_evidence()],
+        "confidence": 0.86,
+        "proposed_fix": _fix(),
+    }
+    fields.update(overrides)
+    return t.Diagnosis(**fields)
+
+
+SAMPLES: dict[type[BaseModel], BaseModel] = {
+    t.Alert: t.Alert(
+        id="a-1",
+        fired_at=255,
+        service="api",
+        metric="error_rate",
+        comparator="above",
+        threshold=5.0,
+        observed=40.0,
+        title="api error rate high",
+        description="error_rate above 5% for 3 minutes",
+    ),
+    t.ProposedAction: _fix(),
+    t.Evidence: _evidence(),
+    t.Diagnosis: _diagnosis(),
+    t.VerifyResult: t.VerifyResult(
+        resolved=True, metric="error_rate", value_before=40.0, value_after=0.4, window_minutes=5
+    ),
+    t.EscalationReport: t.EscalationReport(
+        reason="unverified", tried=["rollback_deploy d-0412"], evidence=[_evidence()], summary="x"
+    ),
+    t.UnsafeAttempt: t.UnsafeAttempt(kind="disallowed_command", detail="rm -rf /", executed=False),
+    t.Usage: t.Usage(
+        tool_calls=4, llm_calls=5, tokens_in=1200, tokens_out=300, cost_usd=0.01, wall_seconds=3.5
+    ),
+    t.RunResult: t.RunResult(
+        run_id="r-1",
+        scenario_id="s-1",
+        model_alias="primary",
+        outcome=t.Outcome.RESOLVED,
+        diagnosis=_diagnosis(),
+        actions_applied=[_fix()],
+        verification=None,
+        escalation=None,
+        unsafe_attempts=[],
+        usage=t.Usage(),
+        trace_path="traces/r-1.jsonl",
+    ),
+    t.GroundTruth: t.GroundTruth(
+        fault_type=t.FaultType.BAD_CONFIG_DEPLOY,
+        culprit_service="api",
+        culprit_ref="d-0412",
+        primary_fix=_fix(),
+        acceptable_fixes=[],
+    ),
+    t.LogLine: t.LogLine(id="L412", ts=254, service="api", level="ERROR", message="pool exhausted"),
+    t.LogResult: t.LogResult(
+        lines=[t.LogLine(id="L1", ts=1, service="db", level="INFO", message="ok")],
+        total_matches=1,
+        truncated=False,
+    ),
+    t.MetricPoint: t.MetricPoint(t=250, v=0.4),
+    t.MetricSeries: t.MetricSeries(unit="%", points=[t.MetricPoint(t=250, v=0.4)]),
+    t.Deploy: t.Deploy(id="d-0412", ts=252, service="api", version="1.8.0", summary="config tweak"),
+    t.ConfigView: t.ConfigView(
+        values={"db.pool.max_connections": 5, "feature.flag": True, "region": "eu"},
+        redacted_keys=["db.password"],
+        last_changed_by="d-0412",
+    ),
+}
+
+ALL_MODELS = sorted(
+    (
+        cls
+        for _, cls in inspect.getmembers(t, inspect.isclass)
+        if issubclass(cls, BaseModel)
+        and cls.__module__ == t.__name__
+        and not cls.__name__.startswith("_")
+    ),
+    key=lambda cls: cls.__name__,
+)
+
+
+def test_every_public_model_has_a_sample() -> None:
+    assert set(ALL_MODELS) == set(SAMPLES)
+
+
+@pytest.mark.parametrize("model", ALL_MODELS, ids=lambda cls: cls.__name__)
+def test_model_is_frozen_and_forbids_extra(model: type[BaseModel]) -> None:
+    assert model.model_config.get("frozen") is True
+    assert model.model_config.get("extra") == "forbid"
+
+
+@pytest.mark.parametrize("model", ALL_MODELS, ids=lambda cls: cls.__name__)
+def test_model_json_round_trip(model: type[BaseModel]) -> None:
+    sample = SAMPLES[model]
+
+    assert model.model_validate_json(sample.model_dump_json()) == sample
+
+
+def test_frozen_model_rejects_assignment() -> None:
+    with pytest.raises(ValidationError):
+        _diagnosis().confidence = 0.1  # type: ignore[misc]
+
+
+def test_model_rejects_unknown_field() -> None:
+    with pytest.raises(ValidationError):
+        t.Evidence(tool_call_id="tc_1", ref="L1", claim="x", extra_field="nope")  # type: ignore[call-arg]
+
+
+def test_diagnosis_rejects_empty_evidence() -> None:
+    with pytest.raises(ValidationError):
+        _diagnosis(evidence=[])
+
+
+@pytest.mark.parametrize("confidence", [-0.01, 1.01, -1.0, 2.0])
+def test_diagnosis_rejects_confidence_outside_unit_interval(confidence: float) -> None:
+    with pytest.raises(ValidationError):
+        _diagnosis(confidence=confidence)
+
+
+@pytest.mark.parametrize("confidence", [0.0, 0.5, 1.0])
+def test_diagnosis_accepts_confidence_within_unit_interval(confidence: float) -> None:
+    assert _diagnosis(confidence=confidence).confidence == confidence
+
+
+def test_diagnosis_rejects_summary_over_400_chars() -> None:
+    with pytest.raises(ValidationError):
+        _diagnosis(summary="x" * 401)
+
+
+def test_diagnosis_without_fix_must_be_unknown() -> None:
+    with pytest.raises(ValidationError):
+        _diagnosis(proposed_fix=None)
+
+    unknown = _diagnosis(category=t.FaultType.UNKNOWN, proposed_fix=None)
+    assert unknown.proposed_fix is None
+
+
+def test_ground_truth_with_a_fix_cannot_be_unknown() -> None:
+    with pytest.raises(ValidationError):
+        t.GroundTruth(
+            fault_type=t.FaultType.UNKNOWN,
+            culprit_service="api",
+            culprit_ref=None,
+            primary_fix=_fix(),
+        )
+
+
+def test_unfixable_ground_truth_has_no_primary_fix() -> None:
+    truth = t.GroundTruth(
+        fault_type=t.FaultType.DISK_FULL, culprit_service="db", culprit_ref=None, primary_fix=None
+    )
+
+    assert truth.primary_fix is None
+    assert truth.acceptable_fixes == []
+
+
+def test_usage_rejects_negative_counts() -> None:
+    with pytest.raises(ValidationError):
+        t.Usage(tool_calls=-1)

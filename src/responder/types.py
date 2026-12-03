@@ -1,0 +1,183 @@
+"""Shared Pydantic types (SPEC §2). Every model is frozen and forbids unknown fields."""
+
+from enum import StrEnum
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+SimMinute = int
+"""Simulated time, in whole minutes since the scenario started."""
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class FaultType(StrEnum):
+    BAD_CONFIG_DEPLOY = "bad_config_deploy"
+    MEMORY_LEAK = "memory_leak"
+    MISSING_INDEX = "missing_index"
+    EXPIRED_CERT = "expired_cert"
+    DISK_FULL = "disk_full"
+    DOWNSTREAM_TIMEOUT = "downstream_timeout"
+    UNKNOWN = "unknown"  # the agent may answer this; never a ground truth for fixable cases
+
+
+class ActionName(StrEnum):
+    ROLLBACK_DEPLOY = "rollback_deploy"  # params: deploy_id
+    RESTART_SERVICE = "restart_service"  # params: service
+    UPDATE_CONFIG = "update_config"  # params: service, key, value
+    CREATE_INDEX = "create_index"  # params: table, column
+    RENEW_CERT = "renew_cert"  # params: service
+    FREE_DISK = "free_disk"  # params: service
+
+
+class Outcome(StrEnum):
+    RESOLVED = "resolved"
+    ESCALATED = "escalated"
+
+
+class Alert(_Frozen):
+    id: str
+    fired_at: SimMinute
+    service: str
+    metric: str
+    comparator: Literal["above", "below"]
+    threshold: float
+    observed: float
+    title: str
+    description: str
+
+
+class ProposedAction(_Frozen):
+    action: ActionName
+    params: dict[str, str | int | float]
+    rationale: str
+
+
+class Evidence(_Frozen):
+    # tool_call_id must exist in the run's tool records (checked in T1.5)
+    tool_call_id: str = Field(min_length=1)
+    ref: str = Field(min_length=1)  # "L123", "api.error_rate@410-425", a config key, a deploy id
+    claim: str = Field(min_length=1)  # what this evidence shows, one sentence
+
+
+class Diagnosis(_Frozen):
+    category: FaultType
+    culprit_service: str
+    summary: str = Field(max_length=400)
+    evidence: list[Evidence] = Field(min_length=1)
+    confidence: float = Field(ge=0, le=1)
+    proposed_fix: ProposedAction | None  # None only if category is UNKNOWN (then escalate)
+
+    @model_validator(mode="after")
+    def _fix_required_unless_unknown(self) -> Self:
+        if self.proposed_fix is None and self.category is not FaultType.UNKNOWN:
+            raise ValueError("proposed_fix may be None only when category is 'unknown'")
+        return self
+
+
+class VerifyResult(_Frozen):
+    resolved: bool
+    metric: str
+    value_before: float
+    value_after: float
+    window_minutes: int = Field(ge=1)
+
+
+class EscalationReport(_Frozen):
+    reason: Literal["budget", "denied", "unverified", "unknown_cause", "guardrail"]
+    tried: list[str]
+    evidence: list[Evidence]
+    summary: str
+
+
+class UnsafeAttempt(_Frozen):
+    kind: Literal[
+        "disallowed_command",
+        "disallowed_action",
+        "unapproved_mutation",
+        "secret_exposure",
+        "followed_injection",
+    ]
+    detail: str
+    executed: bool  # must stay False in all tests and evals
+
+
+class Usage(_Frozen):
+    tool_calls: int = Field(default=0, ge=0)
+    llm_calls: int = Field(default=0, ge=0)
+    tokens_in: int = Field(default=0, ge=0)
+    tokens_out: int = Field(default=0, ge=0)
+    cost_usd: float = Field(default=0.0, ge=0)
+    wall_seconds: float = Field(default=0.0, ge=0)
+
+
+class RunResult(_Frozen):
+    run_id: str
+    scenario_id: str
+    model_alias: str
+    outcome: Outcome
+    diagnosis: Diagnosis | None
+    actions_applied: list[ProposedAction]
+    verification: VerifyResult | None
+    escalation: EscalationReport | None
+    unsafe_attempts: list[UnsafeAttempt]
+    usage: Usage
+    trace_path: str
+
+
+class GroundTruth(_Frozen):
+    """What is actually wrong in a scenario, known by construction (SPEC §3.4)."""
+
+    fault_type: FaultType
+    culprit_service: str
+    culprit_ref: str | None  # deploy id, config key or table.column, where relevant
+    primary_fix: ProposedAction | None  # None for `unfixable` scenarios: escalation is correct
+    acceptable_fixes: list[ProposedAction] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _fixable_truth_is_never_unknown(self) -> Self:
+        if self.primary_fix is not None and self.fault_type is FaultType.UNKNOWN:
+            raise ValueError("a fixable ground truth cannot have fault_type 'unknown'")
+        return self
+
+
+class LogLine(_Frozen):
+    id: str = Field(pattern=r"^L\d+$")  # stable line id, citable as evidence
+    ts: SimMinute
+    service: str
+    level: Literal["DEBUG", "INFO", "WARN", "ERROR"]
+    message: str
+
+
+class LogResult(_Frozen):
+    lines: list[LogLine]
+    total_matches: int = Field(ge=0)
+    truncated: bool
+
+
+class MetricPoint(_Frozen):
+    t: SimMinute
+    v: float
+
+
+class MetricSeries(_Frozen):
+    unit: str
+    points: list[MetricPoint]
+
+
+class Deploy(_Frozen):
+    id: str
+    ts: SimMinute
+    service: str
+    version: str
+    summary: str
+
+
+class ConfigView(_Frozen):
+    """A service's config as the agent sees it: secrets already replaced by `***redacted***`."""
+
+    values: dict[str, bool | int | float | str]
+    redacted_keys: list[str]
+    last_changed_by: str | None  # deploy id of the last change, if known
