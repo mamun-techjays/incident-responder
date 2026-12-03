@@ -47,6 +47,10 @@ plugins = ["pydantic.mypy"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers", "--import-mode=importlib"]
+filterwarnings = [
+    # pydantic inspecting litellm's own TypedDicts on first use: third-party noise, not our code
+    "ignore:.*using the `ReadOnly` qualifier:UserWarning",
+]
 markers = [
     "unit: fast, isolated tests",
     "integration: whole agent graph with scripted fakes over seeded worlds",

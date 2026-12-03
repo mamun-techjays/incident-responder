@@ -1,21 +1,24 @@
 # Model aliases. Code refers to aliases only; swapping a model is a change here, not in code.
 # LiteLLM strings: `openai/<id>` uses OPENAI_API_KEY; `gemini/<id>` (Gemini Developer API) uses GEMINI_API_KEY.
 # Prices: USD per 1M tokens, standard tier, from the providers' pricing pages on 2026-12-04.
-# Gemini output prices include thinking tokens.
+# Output prices include reasoning ("thinking") tokens, which count as output.
 #
-# Proposed lineup: two OpenAI sizes plus a Gemini flagship, so the model-swap eval also
-# crosses providers. With only one provider's key, use the alternatives at the bottom.
+# No temperature is sent (ADR-0005): Gemini 3+ should run at its default, and OpenAI's GPT-6
+# models are steered by reasoning effort. Each alias sets `reasoning_effort` instead, which is
+# recorded with every run. `low` keeps reasoning tokens within the per-run budget in agent.yaml.
 #
-# OPEN QUESTION (decide before T1.4): temperature. Gemini 3+ docs say to leave it unset
-# (below 1.0 can loop or degrade reasoning); OpenAI's GPT-6 docs only document reasoning
-# effort. The spec's "temperature: 0" is kept as written until that is decided.
+# `structured_output`: `json_schema` (default) asks the provider to enforce the schema;
+# `json_object` asks only for JSON and puts the schema in the prompt. Both are validated locally
+# and repaired up to twice.
+#
+# Lineup: two OpenAI sizes plus a Gemini flagship, so the model-swap eval also crosses providers.
 default: primary
 models:
-  primary: {model: openai/gpt-6.2-sol,     temperature: 0, price_in_per_mtok: 2.00, price_out_per_mtok: 10.00}
-  small:   {model: openai/gpt-6-luna,      temperature: 0, price_in_per_mtok: 0.10, price_out_per_mtok: 0.50}
-  large:   {model: gemini/gemini-4-carbon, temperature: 0, price_in_per_mtok: 4.00, price_out_per_mtok: 20.00}
+  primary: {model: openai/gpt-6.2-sol,     reasoning_effort: low, price_in_per_mtok: 2.00, price_out_per_mtok: 10.00}
+  small:   {model: openai/gpt-6-luna,      reasoning_effort: low, price_in_per_mtok: 0.10, price_out_per_mtok: 0.50}
+  large:   {model: gemini/gemini-4-carbon, reasoning_effort: low, price_in_per_mtok: 4.00, price_out_per_mtok: 20.00}
 
-# Alternatives:
+# Alternatives with only one provider's key:
 #   OpenAI only: large   -> openai/gpt-6.2-astra          (8.00 / 40.00)
 #   Gemini only: primary -> gemini/gemini-3.8-flash       (0.75 / 3.75 until 2026-12-31, then 1.50 / 7.50)
 #                small   -> gemini/gemini-3.5-flash-lite  (0.30 / 2.50)
