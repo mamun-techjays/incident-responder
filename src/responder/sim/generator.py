@@ -32,6 +32,9 @@ _FAULTS: Final[Mapping[FaultType, FaultFactory]] = {
 
 _JITTER: Final[Mapping[Difficulty, float]] = {"easy": 0.05, "medium": 0.12}
 
+SUPPORTED_FAULTS: Final[tuple[FaultType, ...]] = tuple(_FAULTS)
+SUPPORTED_DIFFICULTIES: Final[tuple[Difficulty, ...]] = tuple(_JITTER)
+
 _SECRET_KEYS: Final[Mapping[str, tuple[str, ...]]] = {
     "api": ("db.password",),
     "db": ("admin.password",),
@@ -119,13 +122,11 @@ def generate(
 
 
 def _supported_difficulty(value: str) -> Difficulty:
-    match value:
-        case "easy":
-            return "easy"
-        case "medium":
-            return "medium"
-        case _:
-            raise SimError(f"difficulty {value!r} is not supported yet (use easy or medium)")
+    for level in SUPPORTED_DIFFICULTIES:
+        if value == level:
+            return level
+    supported = " or ".join(SUPPORTED_DIFFICULTIES)
+    raise SimError(f"difficulty {value!r} is not supported yet (use {supported})")
 
 
 def _distractors(seed: int, difficulty: Difficulty) -> list[Distractor]:

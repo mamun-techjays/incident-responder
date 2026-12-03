@@ -3,7 +3,7 @@ exist in the run's tool records."""
 
 import pytest
 
-from responder.agent.evidence import evidence_problems, ref_in_record
+from responder.agent.evidence import describe_ref, evidence_problems, ref_in_record
 from responder.types import (
     ConfigChange,
     ConfigView,
@@ -144,3 +144,23 @@ def test_each_kind_of_bad_evidence_is_reported() -> None:
     assert "tc_99" in problems[0] and "no tool call" in problems[0]
     assert "tc_6" in problems[1] and "failed" in problems[1]
     assert "L77" in problems[2] and "tc_1" in problems[2]
+
+
+@pytest.mark.parametrize(
+    ("record", "ref", "shown"),
+    [
+        (LOGS, "L42", "minute 251 api ERROR x"),
+        (METRIC, "api.error_rate@250", "1 % at minute 250"),
+        (METRIC, "api.error_rate@240-260", "1 to 1 %, max 1, minutes 240-260"),
+        (CONFIG, "db.pool.max_connections", "db.pool.max_connections = 5"),
+        (CONFIG, "d-1a2b3c", "config last changed by d-1a2b3c"),
+        (DEPLOYS, "d-1a2b3c", "d-1a2b3c: api 1.8.1 at minute 250, release"),
+        (DETAIL, "db.pool.max_connections", "db.pool.max_connections: 100 -> 5"),
+        (LOGS, "L43", None),
+        (FAILED, "d-1a2b3c", None),
+    ],
+)
+def test_describe_ref_shows_what_a_citation_points_at(
+    record: ToolRecord, ref: str, shown: str | None
+) -> None:
+    assert describe_ref(ref, record) == shown

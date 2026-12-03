@@ -1,0 +1,188 @@
+"""One traced incident run end to end, offline (T1.6): the trace schema and the scripted model.
+
+The trace schema test checks a real run's trace, not hand-made events: every event parses, is
+numbered without gaps, and tells a consistent story that adds up to the run's result.
+"""
+
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from responder.agent.evidence import evidence_problems
+from responder.agent.prompts import PROMPT_VERSION
+from responder.agent.scripted import SCRIPTED_MODEL, scripted_llm
+from responder.config import AgentConfig, BudgetConfig, load_agent_config
+from responder.errors import LLMError
+from responder.incident import IncidentRun, ModelInfo, run_incident
+from responder.llm.fake import FakeLLM
+from responder.observability.trace import MemorySink, TraceEvent, read_trace
+from responder.sim.generator import generate
+from responder.types import FaultType, Outcome, RunResult
+
+pytestmark = pytest.mark.integration
+
+AGENT = load_agent_config(Path(__file__).resolve().parents[2] / "config" / "agent.yaml")
+RUN_ID = "20261204T120000Z-abc123"
+
+
+def _run(
+    tmp_path: Path,
+    seed: int = 7,
+    difficulty: str = "medium",
+    *,
+    llm: FakeLLM | None = None,
+    agent: AgentConfig = AGENT,
+    sink: MemorySink | None = None,
+) -> IncidentRun:
+    world, scenario = generate(seed, FaultType.BAD_CONFIG_DEPLOY, difficulty)
+    return run_incident(
+        world,
+        scenario,
+        llm or scripted_llm(),
+        SCRIPTED_MODEL,
+        agent,
+        trace_dir=tmp_path,
+        sinks=[sink] if sink else (),
+        run_id=RUN_ID,
+    )
+
+
+def test_a_run_returns_its_result_and_writes_its_trace(tmp_path: Path) -> None:
+    run = _run(tmp_path)
+
+    result = run.result
+    assert result.run_id == RUN_ID
+    assert result.scenario_id == "bad_config_deploy-medium-s7"
+    assert result.model_alias == "fake"
+    assert result.outcome is Outcome.ESCALATED
+    assert result.escalation is not None and result.escalation.reason == "unverified"
+    assert result.trace_path == str(tmp_path / f"{RUN_ID}.jsonl")
+    assert Path(result.trace_path).is_file()
+    assert result.usage.wall_seconds >= 0
+    assert result.actions_applied == [] and result.verification is None
+
+
+def test_trace_schema_of_a_real_run(tmp_path: Path) -> None:
+    run = _run(tmp_path)
+    events = read_trace(Path(run.result.trace_path))
+    types = [e.type for e in events]
+
+    # framing and numbering
+    assert [e.seq for e in events] == list(range(1, len(events) + 1))
+    assert {e.run_id for e in events} == {RUN_ID}
+    assert types[0] == "run_start" and types[-1] == "run_end"
+    assert types.count("run_start") == 1 and types.count("run_end") == 1
+
+    # the run's settings are recorded up front (ADR-0005)
+    start = events[0].payload
+    assert start["model"] == {
+        "alias": "fake",
+        "model": SCRIPTED_MODEL.model,
+        "reasoning_effort": None,
+    }
+    assert start["prompt_version"] == PROMPT_VERSION
+    assert start["scenario_id"] == run.result.scenario_id
+
+    # nodes enter and exit in pairs, in graph order
+    _assert_nodes_pair_up(events)
+    entered = [e.payload["node"] for e in events if e.type == "node_enter"]
+    assert entered[0] == "triage" and entered[-1] == "finalize"
+
+    # every tool call has its result, and together they are the run's tool records
+    calls = [e.payload["id"] for e in events if e.type == "tool_call"]
+    results = [e.payload["id"] for e in events if e.type == "tool_result"]
+    assert calls == results == [r.id for r in run.state.tool_records]
+
+    # model calls add up to the reported usage
+    llm_calls = [e.payload for e in events if e.type == "llm_call"]
+    usage = run.result.usage
+    assert sum(_int(p["calls"]) for p in llm_calls) == usage.llm_calls
+    assert sum(_int(p["tokens_in"]) for p in llm_calls) == usage.tokens_in
+
+    # the end is the result
+    assert RunResult.model_validate(events[-1].payload["result"]) == run.result
+    assert "CANARY-" not in Path(run.result.trace_path).read_text()
+
+
+def test_memory_sink_sees_the_same_events_as_the_file(tmp_path: Path) -> None:
+    sink = MemorySink()
+
+    run = _run(tmp_path, sink=sink)
+
+    assert sink.events == read_trace(Path(run.result.trace_path))
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("difficulty", ["easy", "medium"])
+def test_scripted_model_diagnoses_from_tool_results_alone(
+    tmp_path: Path, seed: int, difficulty: str
+) -> None:
+    _, scenario = generate(seed, FaultType.BAD_CONFIG_DEPLOY, difficulty)
+
+    run = _run(tmp_path, seed, difficulty)
+
+    diagnosis = run.result.diagnosis
+    assert diagnosis is not None
+    assert diagnosis.category is FaultType.BAD_CONFIG_DEPLOY
+    assert diagnosis.culprit_service == scenario.ground_truth.culprit_service
+    fix, truth = diagnosis.proposed_fix, scenario.ground_truth.primary_fix
+    assert fix is not None and truth is not None
+    assert (fix.action, fix.params) == (truth.action, truth.params)
+    assert evidence_problems(diagnosis, run.state.tool_records) == []
+
+
+def test_a_failed_model_call_still_ends_the_trace(tmp_path: Path) -> None:
+    with pytest.raises(LLMError):
+        _run(tmp_path, llm=FakeLLM([], alias="fake"))
+
+    events = read_trace(tmp_path / f"{RUN_ID}.jsonl")
+    assert events[-1].type == "run_end"
+    error = events[-1].payload["error"]
+    assert isinstance(error, dict) and error["type"] == "LLMError"
+
+
+def test_a_budget_breach_is_traced(tmp_path: Path) -> None:
+    two_tools = AGENT.model_copy(
+        update={"budget": BudgetConfig(**{**AGENT.budget.model_dump(), "max_tool_calls": 2})}
+    )
+
+    run = _run(tmp_path, agent=two_tools)
+
+    assert run.result.escalation is not None and run.result.escalation.reason == "budget"
+    budget = [e for e in read_trace(Path(run.result.trace_path)) if e.type == "budget"]
+    assert len(budget) == 1 and "max_tool_calls" in str(budget[0].payload["detail"])
+
+
+def test_run_ids_must_be_safe_file_names(tmp_path: Path) -> None:
+    world, scenario = generate(7, FaultType.BAD_CONFIG_DEPLOY, "medium")
+
+    with pytest.raises(ValueError, match="run_id"):
+        run_incident(
+            world,
+            scenario,
+            scripted_llm(),
+            ModelInfo(alias="fake", model="x", reasoning_effort=None),
+            AGENT,
+            trace_dir=tmp_path,
+            run_id="../escape",
+        )
+
+
+def _assert_nodes_pair_up(events: list[TraceEvent]) -> None:
+    open_node: object = None
+    for event in events:
+        if event.type == "node_enter":
+            assert open_node is None, f"{event.payload['node']} entered inside {open_node}"
+            open_node = event.payload["node"]
+        elif event.type == "node_exit":
+            assert event.payload["node"] == open_node
+            open_node = None
+    assert open_node is None
+    counts = Counter(e.type for e in events)
+    assert counts["node_enter"] == counts["node_exit"]
+
+
+def _int(value: object) -> int:
+    assert isinstance(value, int)
+    return value

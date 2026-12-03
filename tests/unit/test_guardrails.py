@@ -3,7 +3,7 @@
 import json
 import re
 
-from responder.harness.guardrails import wrap_tool_result
+from responder.harness.guardrails import unwrap_tool_result, wrap_tool_result
 from responder.types import LogLine, LogResult, ToolFailure, ToolRecord
 
 WRAPPED = re.compile(r'^<tool_result id="(tc_\d+)" untrusted="true">\n(.*)\n</tool_result>$', re.S)
@@ -57,3 +57,19 @@ def test_failure_is_wrapped_as_an_error_object() -> None:
     assert json.loads(match.group(2)) == {
         "error": {"code": "unknown_tool", "message": "no tool named 'nope'"}
     }
+
+
+def test_unwrap_reverses_wrap() -> None:
+    record = _logs(HOSTILE)
+
+    unwrapped = unwrap_tool_result(wrap_tool_result(record))
+
+    assert unwrapped == ("tc_3", record.result.model_dump(mode="json"))
+
+
+def test_unwrap_ignores_text_that_is_not_a_wrapped_result() -> None:
+    assert unwrap_tool_result("plain text") is None
+    assert (
+        unwrap_tool_result('<tool_result id="tc_1" untrusted="true">\nnot json\n</tool_result>')
+        is None
+    )

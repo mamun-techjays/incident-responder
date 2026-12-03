@@ -9,7 +9,8 @@ appear in that call's result:
 - a deploy id from `list_deploys`; a deploy id or changed config key from `get_deploy`.
 
 Matching is exact and case-sensitive. Whether the claim is true is a judgment for the eval judge;
-this check only proves the citation is real.
+this check only proves the citation is real. `describe_ref` also says what a citation points at,
+for the CLI and the UI.
 """
 
 import re
@@ -19,7 +20,9 @@ from typing import Final, assert_never
 from pydantic import JsonValue
 
 from responder.types import (
+    ConfigValue,
     ConfigView,
+    Deploy,
     DeployDetail,
     DeployList,
     Diagnosis,
@@ -37,19 +40,33 @@ _MAX_QUOTED: Final = 80
 
 def ref_in_record(ref: str, record: ToolRecord) -> bool:
     """True if `ref` appears in the successful result of `record`."""
+    return describe_ref(ref, record) is not None
+
+
+def describe_ref(ref: str, record: ToolRecord) -> str | None:
+    """One line saying what `ref` points at in `record`'s result, or None if it is not there."""
     result = record.result
     if isinstance(result, ToolFailure):
-        return False
+        return None
     if isinstance(result, LogResult):
-        return any(line.id == ref for line in result.lines)
+        line = next((line for line in result.lines if line.id == ref), None)
+        if line is None:
+            return None
+        return f"minute {line.ts} {line.service} {line.level} {line.message}"
     if isinstance(result, MetricSeries):
-        return _metric_ref_in(ref, record.args, result)
+        return _describe_metric(ref, record.args, result)
     if isinstance(result, ConfigView):
-        return ref in result.values or ref == result.last_changed_by
+        if ref in result.values:
+            return f"{ref} = {_value(result.values[ref])}"
+        return f"config last changed by {ref}" if ref == result.last_changed_by else None
     if isinstance(result, DeployList):
-        return any(deploy.id == ref for deploy in result.deploys)
+        deploy = next((d for d in result.deploys if d.id == ref), None)
+        return _describe_deploy(deploy) if deploy is not None else None
     if isinstance(result, DeployDetail):
-        return ref == result.deploy.id or any(change.key == ref for change in result.config_diff)
+        if ref == result.deploy.id:
+            return _describe_deploy(result.deploy)
+        change = next((c for c in result.config_diff if c.key == ref), None)
+        return f"{ref}: {_value(change.old)} -> {_value(change.new)}" if change else None
     assert_never(result)
 
 
@@ -76,20 +93,34 @@ def evidence_problems(diagnosis: Diagnosis, records: Sequence[ToolRecord]) -> li
     return problems
 
 
-def _metric_ref_in(ref: str, args: Mapping[str, JsonValue], series: MetricSeries) -> bool:
+def _describe_metric(ref: str, args: Mapping[str, JsonValue], series: MetricSeries) -> str | None:
     match = _METRIC_REF.fullmatch(ref)
     if match is None or not series.points:
-        return False
+        return None
     if (match["service"], match["metric"]) != (args.get("service"), args.get("metric")):
-        return False
-    if match["start"] is None:
-        return True
-    start = int(match["start"])
+        return None
+    times = [point.t for point in series.points]
+    start = int(match["start"]) if match["start"] is not None else min(times)
     end = int(match["end"]) if match["end"] is not None else start
-    minutes = {point.t for point in series.points}
+    if match["start"] is None:
+        end = max(times)
     if start == end:
-        return start in minutes
-    return start < end and min(minutes) <= start and end <= max(minutes)
+        point = next((p for p in series.points if p.t == start), None)
+        return f"{point.v:g} {series.unit} at minute {start}" if point else None
+    if not (min(times) <= start < end <= max(times)):
+        return None
+    values = [p.v for p in series.points if start <= p.t <= end]
+    return (
+        f"{values[0]:g} to {values[-1]:g} {series.unit}, max {max(values):g}, minutes {start}-{end}"
+    )
+
+
+def _describe_deploy(deploy: Deploy) -> str:
+    return f"{deploy.id}: {deploy.service} {deploy.version} at minute {deploy.ts}, {deploy.summary}"
+
+
+def _value(value: ConfigValue | None) -> str:
+    return "(unset)" if value is None else str(value)
 
 
 def _quote(text: str) -> str:

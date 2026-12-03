@@ -4,6 +4,9 @@ Nothing is read at import time; callers pass the file path. API keys never live 
 from the environment and only the LLM layer uses them.
 """
 
+import os
+import re
+from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Final, Literal, Self
 
@@ -14,6 +17,9 @@ from responder.errors import ConfigError
 
 DEFAULT_MODELS_PATH: Final = Path("config/models.yaml")
 DEFAULT_AGENT_PATH: Final = Path("config/agent.yaml")
+DEFAULT_ENV_PATH: Final = Path(".env")
+
+_ENV_LINE: Final = re.compile(r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)")
 
 ReasoningEffort = Literal["minimal", "low", "medium", "high"]
 
@@ -97,3 +103,37 @@ def _load[C: _Config](path: Path, model: type[C]) -> C:
             for err in exc.errors(include_url=False, include_input=False)
         )
         raise ConfigError(f"{path}: {problems}") from exc
+
+
+def load_env_file(
+    path: Path = DEFAULT_ENV_PATH, environ: MutableMapping[str, str] | None = None
+) -> list[str]:
+    """Put `KEY=VALUE` lines from an env file into the environment; return the names set.
+
+    Variables already set win, so the shell can override the file. A missing file is fine. Lines
+    may start with `export `; blank lines and `#` comments are skipped; one pair of matching
+    quotes around a value is removed. There are no inline comments or escapes. A bad line raises
+    `ConfigError` naming its number but never its text, which may hold a key. Nothing is applied
+    from a file with a bad line, and values are never logged.
+    """
+    target = os.environ if environ is None else environ
+    if not path.is_file():
+        return []
+    pairs: list[tuple[str, str]] = []
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = _ENV_LINE.fullmatch(line)
+        if match is None:
+            raise ConfigError(f"{path}:{number}: not a KEY=VALUE line")
+        key, value = match[1], match[2].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        pairs.append((key, value))
+    loaded = []
+    for key, value in pairs:
+        if key not in target:
+            target[key] = value
+            loaded.append(key)
+    return loaded

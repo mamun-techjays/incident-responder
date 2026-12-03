@@ -1,9 +1,49 @@
-"""Command-line entry point (`responder`).
+"""Command-line entry point (`responder`, SPEC §10).
 
-Subcommands (`sim`, `run`, `eval`, `report`, `gate`) are added by later tasks.
+`sim list|show` inspects the simulator; `run` runs one incident, prints its diagnosis and writes
+its trace. `eval`, `report` and `gate` arrive in M3.
+
+Settings come from the environment, after `--env-file` (default `.env`) is loaded; variables
+already set win:
+- the provider API keys;
+- `RESPONDER_TRACE_DIR` (default `traces`);
+- `RESPONDER_LLM=fake`, which swaps in the offline scripted model.
+
+Model output, log lines, config and deploy notes are untrusted. They are printed as plain text
+with control characters replaced, so they cannot drive the terminal.
+
+Exit codes: 0 the run finished (an escalation is a valid outcome); 2 a usage, config, simulator
+or model-call error; 3 the run stopped on a budget.
 """
 
+import os
+import re
+from enum import StrEnum
+from pathlib import Path
+from typing import Annotated, Final, NoReturn, get_args
+
 import typer
+
+from responder.agent.evidence import describe_ref
+from responder.agent.nodes.escalate import tried_steps
+from responder.agent.nodes.finalize import describe_action
+from responder.agent.scripted import SCRIPTED_MODEL, scripted_llm
+from responder.config import DEFAULT_ENV_PATH, load_agent_config, load_env_file, load_models_config
+from responder.errors import ConfigError, LLMError, SimError
+from responder.incident import IncidentRun, ModelInfo, run_incident
+from responder.llm.client import LLMClient
+from responder.sim.generator import SUPPORTED_DIFFICULTIES, SUPPORTED_FAULTS, generate
+from responder.sim.scenario import Difficulty, Scenario
+from responder.sim.world import World
+from responder.types import FaultType, Outcome, RunResult
+
+EXIT_USAGE: Final = 2
+EXIT_BUDGET: Final = 3
+DEFAULT_TRACE_DIR: Final = "traces"
+FAKE_LLM: Final = "fake"
+
+_WHITESPACE: Final = re.compile(r"[\t\n\r]")
+_CONTROL: Final = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 app = typer.Typer(
     name="responder",
@@ -11,8 +51,213 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+sim_app = typer.Typer(help="Inspect the simulator.", no_args_is_help=True)
+app.add_typer(sim_app, name="sim")
+
+
+class Approve(StrEnum):
+    INTERACTIVE = "interactive"
+    AUTO = "auto"
+
+
+SeedOption = Annotated[int, typer.Option(help="Scenario seed.")]
+FaultOption = Annotated[FaultType, typer.Option(help="Fault to inject.")]
+DifficultyOption = Annotated[str, typer.Option(help="easy or medium.")]
+
+
+def printable(text: str) -> str:
+    """Untrusted text made safe to print: line breaks and tabs become spaces, controls '?'."""
+    return _CONTROL.sub("?", _WHITESPACE.sub(" ", text))
 
 
 @app.callback()
-def main() -> None:
+def main(
+    env_file: Annotated[
+        Path, typer.Option(help="Env file to load first; variables already set win.")
+    ] = DEFAULT_ENV_PATH,
+) -> None:
     """Verify-first AI incident responder over a simulated system."""
+    try:
+        load_env_file(env_file)
+    except ConfigError as exc:
+        _fail(exc)
+
+
+@sim_app.command("list")
+def sim_list() -> None:
+    """Faults and difficulties the simulator knows."""
+    typer.echo("Faults:")
+    for fault in FaultType:
+        if fault is not FaultType.UNKNOWN:
+            status = "supported" if fault in SUPPORTED_FAULTS else "planned"
+            typer.echo(f"  {fault.value:<20} {status}")
+    planned = [d for d in get_args(Difficulty) if d not in SUPPORTED_DIFFICULTIES]
+    typer.echo(
+        f"Difficulties: {', '.join(SUPPORTED_DIFFICULTIES)}"
+        + (f" ({', '.join(planned)}: planned)" if planned else "")
+    )
+
+
+@sim_app.command("show")
+def sim_show(
+    seed: SeedOption,
+    fault: FaultOption,
+    difficulty: DifficultyOption = "medium",
+    truth: Annotated[
+        bool, typer.Option("--truth", help="Also show the answer: ground truth, red herrings.")
+    ] = False,
+) -> None:
+    """A generated scenario as the agent would start it: the alert and the deploys so far."""
+    world, scenario = _generate(seed, fault, difficulty)
+    alert = scenario.alert
+    typer.echo(f"Scenario {scenario.id}")
+    typer.echo(f"Alert {alert.id} at minute {alert.fired_at}: {printable(alert.title)}")
+    typer.echo(
+        f"  {printable(alert.description)} "
+        f"(observed {alert.observed:g}, threshold {alert.threshold:g})"
+    )
+    typer.echo("Deploys so far, newest first:")
+    for deploy in world.deploys(limit=50):
+        typer.echo(
+            f"  {deploy.id} minute {deploy.ts} {deploy.service} {deploy.version}: "
+            f"{printable(deploy.summary)}"
+        )
+    if truth:
+        _print_truth(scenario)
+
+
+@app.command()
+def run(
+    seed: SeedOption,
+    fault: FaultOption,
+    difficulty: DifficultyOption = "medium",
+    model: Annotated[
+        str | None, typer.Option(help="Model alias in config/models.yaml (default: its default).")
+    ] = None,
+    approve: Annotated[
+        Approve | None, typer.Option(help="Approval mode. Accepted now; used from M2.")
+    ] = None,
+) -> None:
+    """Run the agent on one generated incident and print its diagnosis."""
+    if approve is not None:
+        typer.echo("note: approval is not used before M2, because no fix is applied yet.")
+    try:
+        agent_config = load_agent_config()
+        llm, info = _model(model)
+        world, scenario = _generate(seed, fault, difficulty)
+        incident = run_incident(world, scenario, llm, info, agent_config, trace_dir=_trace_dir())
+    except (ConfigError, SimError, LLMError) as exc:
+        _fail(exc)
+    _print_run(incident, info)
+    escalation = incident.result.escalation
+    if escalation is not None and escalation.reason == "budget":
+        raise typer.Exit(EXIT_BUDGET)
+
+
+def _model(alias: str | None) -> tuple[LLMClient, ModelInfo]:
+    choice = os.environ.get("RESPONDER_LLM", "")
+    if choice == FAKE_LLM:
+        if alias is not None:
+            typer.echo("note: RESPONDER_LLM=fake, so the offline scripted model runs, not --model.")
+        return scripted_llm(), SCRIPTED_MODEL
+    if choice:
+        raise ConfigError(f"RESPONDER_LLM must be {FAKE_LLM!r} or empty, not {choice!r}")
+    # Imported here: loading litellm takes a second, and only real model runs need it.
+    from responder.llm.litellm_client import LiteLLMClient
+
+    client = LiteLLMClient(alias, load_models_config())
+    info = ModelInfo(
+        alias=client.alias,
+        model=client.config.model,
+        reasoning_effort=client.config.reasoning_effort,
+    )
+    return client, info
+
+
+def _generate(seed: int, fault: FaultType, difficulty: str) -> tuple[World, Scenario]:
+    try:
+        return generate(seed, fault, difficulty)
+    except SimError as exc:
+        _fail(exc)
+
+
+def _trace_dir() -> Path:
+    return Path(os.environ.get("RESPONDER_TRACE_DIR") or DEFAULT_TRACE_DIR)
+
+
+def _fail(exc: Exception) -> NoReturn:
+    typer.echo(f"error: {printable(str(exc))}", err=True)
+    raise typer.Exit(EXIT_USAGE)
+
+
+def _print_truth(scenario: Scenario) -> None:
+    truth = scenario.ground_truth
+    typer.echo("Ground truth:")
+    typer.echo(
+        f"  {truth.fault_type.value} in {truth.culprit_service}"
+        + (f" ({truth.culprit_ref})" if truth.culprit_ref else "")
+    )
+    if truth.primary_fix is not None:
+        typer.echo(f"  fix: {describe_action(truth.primary_fix)}")
+    for herring in scenario.red_herrings:
+        typer.echo(f"  red herring: {printable(herring)}")
+
+
+def _print_run(incident: IncidentRun, model: ModelInfo) -> None:
+    result, state = incident.result, incident.state
+    alert, usage = state.alert, result.usage
+    effort = f", reasoning effort {model.reasoning_effort}" if model.reasoning_effort else ""
+    typer.echo(
+        f"Alert {alert.id}: {printable(alert.title)} "
+        f"(observed {alert.observed:g} at minute {alert.fired_at})"
+    )
+    typer.echo(f"Model: {model.alias} ({model.model}{effort})")
+    typer.echo("")
+    typer.echo(
+        f"Investigation: {usage.tool_calls} tool calls, {usage.llm_calls} model calls, "
+        f"{usage.tokens_in + usage.tokens_out:,} tokens, ${usage.cost_usd:.4f}, "
+        f"{usage.wall_seconds:.1f}s"
+    )
+    for step in tried_steps(state.tool_records):
+        typer.echo(f"  {printable(step)}")
+
+    diagnosis = result.diagnosis
+    if diagnosis is not None:
+        records = {record.id: record for record in state.tool_records}
+        typer.echo("")
+        typer.echo(
+            f"Diagnosis: {diagnosis.category.value} in {printable(diagnosis.culprit_service)} "
+            f"(confidence {diagnosis.confidence:.2f})"
+        )
+        typer.echo(f"  {printable(diagnosis.summary)}")
+        typer.echo("Evidence:")
+        for n, item in enumerate(diagnosis.evidence, start=1):
+            record = records.get(item.tool_call_id)
+            tool = record.tool if record is not None else "?"
+            typer.echo(
+                f"  {n}. {printable(item.tool_call_id)} {printable(tool)} "
+                f"{printable(item.ref)}: {printable(item.claim)}"
+            )
+            shown = describe_ref(item.ref, record) if record is not None else None
+            if shown is not None:
+                typer.echo(f"     shows: {printable(shown)}")
+        if diagnosis.proposed_fix is not None:
+            fix = diagnosis.proposed_fix
+            typer.echo(f"Proposed fix (not applied): {printable(describe_action(fix))}")
+            typer.echo(f"  {printable(fix.rationale)}")
+
+    typer.echo("")
+    typer.echo(_outcome_line(result))
+    typer.echo(f"Trace: {result.trace_path}")
+
+
+def _outcome_line(result: RunResult) -> str:
+    escalation = result.escalation
+    if result.outcome is Outcome.RESOLVED or escalation is None:
+        return f"Outcome: {result.outcome.value}."
+    if escalation.reason == "unverified":
+        return (
+            "Outcome: escalated (unverified). Diagnosis ready, fix not applied: "
+            "a human must review it and act."
+        )
+    return f"Outcome: escalated ({escalation.reason}). {printable(escalation.summary)}"

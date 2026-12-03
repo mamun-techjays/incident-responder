@@ -1,10 +1,10 @@
 """The agent graph (SPEC B4, §6), M1 form: triage → investigate ⇄ tools → diagnose → finalize.
 
 Any node that sets `stop` routes the run to `escalate`. This is the only module that imports
-LangGraph; nodes are plain functions over `AgentState`, bound to their deps here.
+LangGraph; nodes are plain functions over `AgentState`, wrapped for tracing and bound to their deps
+here.
 """
 
-from collections.abc import Callable
 from typing import Final, Literal, Protocol
 
 from langgraph.graph import END, START, StateGraph
@@ -17,9 +17,8 @@ from responder.agent.nodes.finalize import finalize
 from responder.agent.nodes.investigate import investigate
 from responder.agent.nodes.triage import triage
 from responder.agent.state import AgentState, AgentUpdate
+from responder.agent.tracing import Node, traced
 from responder.types import Alert
-
-Node = Callable[[AgentState, AgentDeps], AgentUpdate]
 
 
 class BoundNode(Protocol):
@@ -53,7 +52,7 @@ def build_graph(deps: AgentDeps) -> CompiledStateGraph[AgentState, None, AgentSt
         "escalate": escalate,
     }
     for name, node in nodes.items():
-        graph.add_node(name, _bind(node, deps))
+        graph.add_node(name, _bind(traced(name, node), deps))
     graph.add_edge(START, "triage")
     graph.add_edge("triage", "investigate")
     graph.add_conditional_edges(

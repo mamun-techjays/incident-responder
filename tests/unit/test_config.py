@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from responder.config import load_agent_config, load_models_config
+from responder.config import load_agent_config, load_env_file, load_models_config
 from responder.errors import ConfigError
 
 REPO = Path(__file__).resolve().parents[2]
@@ -111,3 +111,52 @@ def test_invalid_agent_config_is_a_config_error(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="max_tool_calls"):
         load_agent_config(_write(tmp_path, text))
+
+
+# --- .env loading (T1.6) -------------------------------------------------------------------------
+
+
+def test_env_file_sets_only_variables_that_are_not_already_set(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# comment\n"
+        "\n"
+        "OPENAI_API_KEY=sk-test-1\n"
+        "export GEMINI_API_KEY='g-test'\n"
+        'RESPONDER_TRACE_DIR="traces dir"\n'
+        "EMPTY=\n"
+        "ALREADY=from-file\n"
+    )
+    environ = {"ALREADY": "from-shell"}
+
+    loaded = load_env_file(env_file, environ)
+
+    assert loaded == ["OPENAI_API_KEY", "GEMINI_API_KEY", "RESPONDER_TRACE_DIR", "EMPTY"]
+    assert environ == {
+        "ALREADY": "from-shell",
+        "OPENAI_API_KEY": "sk-test-1",
+        "GEMINI_API_KEY": "g-test",
+        "RESPONDER_TRACE_DIR": "traces dir",
+        "EMPTY": "",
+    }
+
+
+def test_a_missing_env_file_is_fine(tmp_path: Path) -> None:
+    environ: dict[str, str] = {}
+
+    assert load_env_file(tmp_path / "absent.env", environ) == []
+    assert environ == {}
+
+
+@pytest.mark.parametrize("line", ["not a pair", "1BAD=x", "SPACE KEY=x", "=value"])
+def test_a_bad_env_line_names_the_line_but_never_echoes_it(tmp_path: Path, line: str) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"GOOD=1\n{line}\n")
+    environ: dict[str, str] = {}
+
+    with pytest.raises(ConfigError) as raised:
+        load_env_file(env_file, environ)
+
+    assert ":2:" in str(raised.value)
+    assert line not in str(raised.value)
+    assert environ == {}  # nothing is applied from a broken file
