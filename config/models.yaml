@@ -1,0 +1,12 @@
+# Model aliases. Code refers to aliases only; swapping a model is a change here, not in code.
+# Prices are USD per 1M tokens (Anthropic first-party API rates, checked 2026-12-04).
+# Haiku 5.5 prices apply to prompts up to 100K tokens ($0.50 / $2.50 beyond).
+#
+# OPEN QUESTION (see docs/PROGRESS.md, before T1.4): current Claude models reject
+# `temperature` (Opus 5.5: any value; Sonnet/Haiku 5.5: any non-default value).
+# The spec's "temperature 0" is kept here as written until that is decided.
+default: primary
+models:
+  primary: {model: anthropic/claude-sonnet-5-5, temperature: 0, price_in_per_mtok: 2.00, price_out_per_mtok: 10.00}
+  small:   {model: anthropic/claude-haiku-5-5,  temperature: 0, price_in_per_mtok: 0.10, price_out_per_mtok: 0.50}
+  large:   {model: anthropic/claude-opus-5-5,   temperature: 0, price_in_per_mtok: 4.00, price_out_per_mtok: 20.00}

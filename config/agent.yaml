@@ -1,0 +1,4 @@
+# Agent budgets and harness settings. Any budget breach routes the run to escalation.
+budget: {max_tool_calls: 12, max_llm_calls: 20, max_tokens: 60000, max_fix_attempts: 2, max_cost_usd: 0.50}
+verify: {wait_min: 5, window_min: 5}
+context: {max_tokens_per_tool_result: 1500}
