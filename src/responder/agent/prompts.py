@@ -46,7 +46,8 @@ _ACTION_PARAMS: Final[dict[ActionName, str]] = {
 
 _SYSTEM: Final = """\
 You are the on-call incident responder for a small web system with these services: {services}. \
-An alert has fired. Find its root cause and propose one fix.
+An alert has fired. Find its root cause and propose one fix, or none when the cause is \
+outside this system.
 
 How to investigate
 - Use the tools before concluding. Times are simulated minutes. Start from the alerting metric, \

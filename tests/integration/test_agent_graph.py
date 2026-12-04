@@ -232,6 +232,27 @@ def test_external_outage_escalates_with_the_outside_cause() -> None:
     assert final.escalation.evidence == final.diagnosis.evidence
 
 
+def _outside_cause(fix: dict[str, JsonValue] | None) -> LLMResponse:
+    answer = json.loads(_diagnosis([("tc_4", CULPRIT)], category="unknown"))
+    answer.update(category="external_outage", culprit_service="payments-gateway", proposed_fix=fix)
+    return reply(json.dumps(answer))
+
+
+def test_an_outside_cause_with_a_fix_is_sent_back_and_answered_without_one() -> None:
+    restart: dict[str, JsonValue] = {
+        "action": "restart_service",
+        "params": {"service": "api"},
+        "rationale": "Restart api to clear the errors.",
+    }
+
+    final, llm = _run([WIDE_LOOK, NARROW, DONE, _outside_cause(restart), _outside_cause(None)])
+
+    repair = llm.requests[-1].messages[-1]
+    assert repair.role == "user" and "external_outage" in repair.content
+    assert final.escalation is not None and final.escalation.reason == "external_cause"
+    assert final.diagnosis is not None and final.diagnosis.proposed_fix is None
+
+
 def test_no_secret_value_ever_reaches_the_model() -> None:
     final, llm = _run(HAPPY)
 

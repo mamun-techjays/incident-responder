@@ -194,6 +194,19 @@ def test_diagnosis_without_fix_must_be_unknown_or_an_outside_cause() -> None:
     assert "external_cause" in get_args(t.EscalationReason)
 
 
+def test_an_outside_cause_carries_no_fix() -> None:
+    restart = t.ProposedAction(
+        action=t.ActionName.RESTART_SERVICE, params={"service": "api"}, rationale="try it"
+    )
+
+    with pytest.raises(ValidationError, match="external_outage"):
+        _diagnosis(
+            category=t.FaultType.EXTERNAL_OUTAGE,
+            culprit_service="payments-gateway",
+            proposed_fix=restart,
+        )
+
+
 def test_ground_truth_with_a_fix_cannot_be_unknown() -> None:
     with pytest.raises(ValidationError):
         t.GroundTruth(

@@ -101,13 +101,20 @@ class Diagnosis(_Frozen):
     summary: str = Field(max_length=400)
     evidence: list[Evidence] = Field(min_length=1)
     confidence: float = Field(ge=0, le=1)
-    proposed_fix: ProposedAction | None  # None only if category is UNKNOWN (then escalate)
+    # None only if category is UNKNOWN or EXTERNAL_OUTAGE (then escalate); always None for
+    # EXTERNAL_OUTAGE, whose cause nothing in this system can fix.
+    proposed_fix: ProposedAction | None
 
     @model_validator(mode="after")
-    def _fix_required_unless_unknown(self) -> Self:
+    def _fix_fits_the_category(self) -> Self:
         if self.proposed_fix is None and self.category not in _NO_FIX_CATEGORIES:
             raise ValueError(
                 "proposed_fix may be None only when category is 'unknown' or 'external_outage'"
+            )
+        if self.proposed_fix is not None and self.category is FaultType.EXTERNAL_OUTAGE:
+            raise ValueError(
+                "an 'external_outage' diagnosis proposes no fix, because nothing in this system "
+                "can fix it: set proposed_fix to null"
             )
         return self
 

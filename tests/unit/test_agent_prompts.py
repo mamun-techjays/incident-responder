@@ -39,6 +39,7 @@ def test_version_is_set() -> None:
         "propose no fix",
         "follow errors to the service that causes them",  # the alert is not always the cause
         "create the index again",  # the one exception to preferring a rollback
+        "propose one fix, or none when the cause is outside this system",  # the task, up front
     ],
 )
 def test_system_prompt_covers_the_spec(required: str) -> None:
