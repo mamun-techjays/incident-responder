@@ -434,7 +434,7 @@ def test_deploys_cannot_touch_secret_keys() -> None:
 @pytest.mark.parametrize(
     ("fault", "difficulty", "kind"),
     [
-        (FaultType.MEMORY_LEAK, "easy", "standard"),
+        (FaultType.EXPIRED_CERT, "easy", "standard"),
         (FAULT, "hard", "standard"),
         (FAULT, "impossible", "standard"),
         (FAULT, "easy", "injection"),

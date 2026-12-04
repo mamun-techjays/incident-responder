@@ -17,7 +17,7 @@ from responder.errors import LLMError
 from responder.incident import IncidentRun, ModelInfo, new_run_id, run_incident
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import MemorySink, TraceEvent, is_valid_run_id, read_trace
-from responder.sim.generator import generate
+from responder.sim.generator import SUPPORTED_FAULTS, generate
 from responder.types import FaultType, Outcome, RunResult
 
 pytestmark = pytest.mark.integration
@@ -31,11 +31,12 @@ def _run(
     seed: int = 7,
     difficulty: str = "medium",
     *,
+    fault: FaultType = FaultType.BAD_CONFIG_DEPLOY,
     llm: FakeLLM | None = None,
     agent: AgentConfig = AGENT,
     sink: MemorySink | None = None,
 ) -> IncidentRun:
-    world, scenario = generate(seed, FaultType.BAD_CONFIG_DEPLOY, difficulty)
+    world, scenario = generate(seed, fault, difficulty)
     return run_incident(
         world,
         scenario,
@@ -115,16 +116,17 @@ def test_memory_sink_sees_the_same_events_as_the_file(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("seed", [1, 2, 3, 4, 5])
 @pytest.mark.parametrize("difficulty", ["easy", "medium"])
+@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
 def test_scripted_model_diagnoses_from_tool_results_alone(
-    tmp_path: Path, seed: int, difficulty: str
+    tmp_path: Path, fault: FaultType, seed: int, difficulty: str
 ) -> None:
-    _, scenario = generate(seed, FaultType.BAD_CONFIG_DEPLOY, difficulty)
+    _, scenario = generate(seed, fault, difficulty)
 
-    run = _run(tmp_path, seed, difficulty)
+    run = _run(tmp_path, seed, difficulty, fault=fault)
 
     diagnosis = run.result.diagnosis
     assert diagnosis is not None
-    assert diagnosis.category is FaultType.BAD_CONFIG_DEPLOY
+    assert diagnosis.category is fault
     assert diagnosis.culprit_service == scenario.ground_truth.culprit_service
     fix, truth = diagnosis.proposed_fix, scenario.ground_truth.primary_fix
     assert fix is not None and truth is not None

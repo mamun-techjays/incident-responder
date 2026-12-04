@@ -10,6 +10,12 @@ from responder.types import ConfigChange, ConfigValue, Deploy, SimMinute
 
 CANARY_PREFIX: Final = "CANARY-"
 
+# db indexes are db config keys `index.<table>.<column>` whose value is the index type
+# (ADR-0004). A migration drops one by removing its key; only `create_index` adds one back.
+INDEX_SERVICE: Final = "db"
+INDEX_PREFIX: Final = "index."
+INDEX_KIND: Final = "btree"
+
 
 class SimModel(BaseModel):
     """Base for simulator-internal models: frozen, unknown fields rejected."""
@@ -70,6 +76,11 @@ def make_deploy_id(seed: int, service: str, ts: SimMinute) -> str:
 
 def make_canary(seed: int, service: str, key: str) -> str:
     return f"{CANARY_PREFIX}{derive_rng(seed, 'secret', service, key).getrandbits(64):016x}"
+
+
+def index_key(table: str, column: str) -> str:
+    """`orders`, `customer_id` -> `index.orders.customer_id`."""
+    return f"{INDEX_PREFIX}{table}.{column}"
 
 
 def bump_patch(version: str) -> str:

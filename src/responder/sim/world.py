@@ -8,8 +8,10 @@ Past minutes never change: every action takes effect from the next minute (`now 
 the agent has already read stays exactly as it was.
 """
 
+import re
 from bisect import insort
 from collections.abc import Mapping, Sequence
+from typing import Final
 
 from responder.errors import SimError
 from responder.sim.clock import SimClock
@@ -17,7 +19,16 @@ from responder.sim.effects import Effects, EffectSource, LogEvent
 from responder.sim.faults.base import Fault
 from responder.sim.logs import LEVEL_RANK, background_lines
 from responder.sim.metrics import METRIC_UNITS, SERVICE_METRICS, SERVICES, baseline
-from responder.sim.state import DeployRecord, SecretStore, ServiceState, SimModel
+from responder.sim.state import (
+    INDEX_KIND,
+    INDEX_PREFIX,
+    INDEX_SERVICE,
+    DeployRecord,
+    SecretStore,
+    ServiceState,
+    SimModel,
+    index_key,
+)
 from responder.types import (
     ActionName,
     ConfigChange,
@@ -31,6 +42,8 @@ from responder.types import (
     ProposedAction,
     SimMinute,
 )
+
+_IDENTIFIER: Final = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
 
 class _ConfigEvent(SimModel):
@@ -211,6 +224,20 @@ class World:
                 source = event.source
         return source
 
+    def version_at(self, service: str, t: SimMinute) -> str:
+        """The version `service` was running at minute `t`."""
+        self._check_service(service)
+        version = self._services[service].version
+        for record in self._deploys:
+            if record.deploy.service == service and record.effective_from <= t:
+                version = record.deploy.version
+        return version
+
+    def last_restart(self, service: str, t: SimMinute) -> SimMinute | None:
+        """The latest minute at or before `t` when `service` was restarted, or None."""
+        self._check_service(service)
+        return max((at for s, at in self._restarts if s == service and at <= t), default=None)
+
     def is_resolved(self, window_min: int = 5) -> bool:
         """True when every fault's alert metric has been on the OK side for `window_min` minutes."""
         return all(fault.is_resolved(self, window_min) for fault in self._faults)
@@ -237,6 +264,9 @@ class World:
                 service = _str_param(action, "service")
                 self._check_service(service)
                 self._restarts.append((service, self.now + 1))
+            case ActionName.CREATE_INDEX:
+                _expect_params(action, {"table", "column"})
+                self._create_index(_str_param(action, "table"), _str_param(action, "column"))
             case _:
                 raise SimError(f"action {action.action.value!r} is not supported by this world")
 
@@ -257,7 +287,7 @@ class World:
                     version=target.previous_version,
                     summary=f"rollback of {deploy_id}",
                 ),
-                previous_version=self._version_at(service, self.now),
+                previous_version=self.version_at(service, self.now),
                 config_diff=[
                     ConfigChange(key=change.key, old=current.get(change.key), new=change.old)
                     for change in target.config_diff
@@ -270,6 +300,8 @@ class World:
         self._check_service(service)
         if key in self._secrets.keys_for(service):
             raise SimError(f"{service}/{key} is a secret and cannot be changed")
+        if key.startswith(INDEX_PREFIX):
+            raise SimError(f"{service}/{key} is an index; indexes change only through create_index")
         effective = self.now + 1
         current = self.config_at(service, effective)
         if key not in current:
@@ -277,6 +309,16 @@ class World:
         if not _same_kind(current[key], value):
             raise SimError(f"{service}/{key} expects a {type(current[key]).__name__}")
         self._add_config_event(effective, service, key, value, source=None)
+
+    def _create_index(self, table: str, column: str) -> None:
+        for name in (table, column):
+            if not _IDENTIFIER.fullmatch(name):
+                raise SimError(f"create_index: {name!r} is not a valid table or column name")
+        key = index_key(table, column)
+        effective = self.now + 1
+        if key in self.config_at(INDEX_SERVICE, effective):
+            raise SimError(f"an index on {table}.{column} already exists")
+        self._add_config_event(effective, INDEX_SERVICE, key, INDEX_KIND, source=None)
 
     def _add_deploy(self, record: DeployRecord) -> None:
         if record.deploy.service not in SERVICES:
@@ -352,11 +394,7 @@ class World:
         for event in self._config_events:
             if event.effective_from == t and event.source is None:
                 events.append(
-                    LogEvent(
-                        service=event.service,
-                        level="INFO",
-                        message=f"config updated: {event.key}={event.value}",
-                    )
+                    LogEvent(service=event.service, level="INFO", message=_direct_update(event))
                 )
         for service, at in self._restarts:
             if at == t:
@@ -390,13 +428,6 @@ class World:
 
     # --- helpers -----------------------------------------------------------------------------
 
-    def _version_at(self, service: str, t: SimMinute) -> str:
-        version = self._services[service].version
-        for record in self._deploys:
-            if record.deploy.service == service and record.effective_from <= t:
-                version = record.deploy.version
-        return version
-
     def _find_deploy(self, deploy_id: str) -> DeployRecord:
         for record in self._deploys:
             if record.deploy.id == deploy_id and record.deploy.ts <= self.now:
@@ -412,6 +443,13 @@ class World:
     def _check_window(start: SimMinute, end: SimMinute) -> None:
         if start < 0 or end < start:
             raise SimError(f"invalid window [{start}, {end}]")
+
+
+def _direct_update(event: _ConfigEvent) -> str:
+    """The log line for a config change made outside a deploy."""
+    if event.key.startswith(INDEX_PREFIX):
+        return f"index created on {event.key.removeprefix(INDEX_PREFIX)}"
+    return f"config updated: {event.key}={event.value}"
 
 
 def _expect_params(action: ProposedAction, names: set[str]) -> None:

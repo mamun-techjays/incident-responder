@@ -1,23 +1,33 @@
 """Scenario generation (SPEC §3.4): `generate(seed, fault_type, difficulty)` -> world + scenario.
 
-Supported so far: `bad_config_deploy` at `easy` and `medium`, kind `standard`. Anything else
-raises `SimError` rather than producing a half-built scenario.
+Supported so far: `bad_config_deploy`, `memory_leak` and `missing_index` at `easy` and `medium`,
+kind `standard`. Anything else raises `SimError` rather than producing a half-built scenario.
 """
 
 from collections.abc import Callable, Mapping
 from typing import Final
 
 from responder.errors import SimError
-from responder.sim.distractors import CacheRetries, DiskUsageWarning, Distractor
+from responder.sim.distractors import (
+    CacheMemoryHigh,
+    CacheRetries,
+    DiskUsageWarning,
+    Distractor,
+    ReportsSlowQuery,
+)
 from responder.sim.faults.bad_config_deploy import BadConfigDeploy
 from responder.sim.faults.base import Fault
+from responder.sim.faults.memory_leak import MemoryLeak
+from responder.sim.faults.missing_index import MissingIndex
 from responder.sim.rng import derive_rng
 from responder.sim.scenario import Difficulty, Scenario
 from responder.sim.state import (
+    INDEX_KIND,
     DeployRecord,
     SecretStore,
     ServiceState,
     bump_patch,
+    index_key,
     make_canary,
     make_deploy_id,
 )
@@ -28,7 +38,23 @@ FaultFactory = Callable[[int, Difficulty, Mapping[str, ServiceState]], Fault]
 
 _FAULTS: Final[Mapping[FaultType, FaultFactory]] = {
     FaultType.BAD_CONFIG_DEPLOY: BadConfigDeploy,
+    FaultType.MEMORY_LEAK: MemoryLeak,
+    FaultType.MISSING_INDEX: MissingIndex,
 }
+
+# Red herrings that mimic one fault's symptoms, added to the common ones at `medium` and above.
+_LOOKALIKES: Final[Mapping[FaultType, Callable[[int], Distractor]]] = {
+    FaultType.MEMORY_LEAK: CacheMemoryHigh,
+    FaultType.MISSING_INDEX: ReportsSlowQuery,
+}
+
+_DB_INDEXES: Final = (
+    ("orders", "id"),
+    ("orders", "customer_id"),
+    ("orders", "created_at"),
+    ("reports", "created_at"),
+    ("users", "email"),
+)
 
 _JITTER: Final[Mapping[Difficulty, float]] = {"easy": 0.05, "medium": 0.12}
 
@@ -58,7 +84,12 @@ def initial_services() -> dict[str, ServiceState]:
         ),
         "db": ServiceState(
             version="14.9.0",
-            config={"max_connections": 200, "shared_buffers_mb": 512, "log.level": "info"},
+            config={
+                "max_connections": 200,
+                "shared_buffers_mb": 512,
+                "log.level": "info",
+                **{index_key(table, column): INDEX_KIND for table, column in _DB_INDEXES},
+            },
         ),
         "cache": ServiceState(
             version="2.4.0",
@@ -84,7 +115,7 @@ def generate(
 
     services = initial_services()
     fault = factory(seed, level, services)
-    distractors = _distractors(seed, level)
+    distractors = _distractors(seed, level, fault_type)
     rule = fault.alert_rule
     world = World(
         seed=seed,
@@ -129,10 +160,12 @@ def _supported_difficulty(value: str) -> Difficulty:
     raise SimError(f"difficulty {value!r} is not supported yet (use {supported})")
 
 
-def _distractors(seed: int, difficulty: Difficulty) -> list[Distractor]:
+def _distractors(seed: int, difficulty: Difficulty, fault_type: FaultType) -> list[Distractor]:
     if difficulty == "easy":
         return []
-    return [DiskUsageWarning(seed), CacheRetries(seed)]
+    common: list[Distractor] = [DiskUsageWarning(seed), CacheRetries(seed)]
+    lookalike = _LOOKALIKES.get(fault_type)
+    return common if lookalike is None else [*common, lookalike(seed)]
 
 
 def _background_deploys(

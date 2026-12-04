@@ -27,9 +27,15 @@ NO_EFFECTS = Effects()
 
 
 class StateView(Protocol):
-    """The part of the world an effect may read: config as it was at a given minute."""
+    """The part of the world an effect may read, each as it was at minute `t`."""
 
     def config_at(self, service: str, t: SimMinute) -> dict[str, ConfigValue]: ...
+
+    def version_at(self, service: str, t: SimMinute) -> str: ...
+
+    def last_restart(self, service: str, t: SimMinute) -> SimMinute | None:
+        """The latest minute at or before `t` when `service` was restarted, or None."""
+        ...
 
 
 class EffectSource(Protocol):

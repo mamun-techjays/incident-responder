@@ -47,7 +47,10 @@ def test_sim_list_shows_faults_and_difficulties(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert "bad_config_deploy" in result.output
-    assert "memory_leak" in result.output and "planned" in result.output
+    lines = result.output.splitlines()
+    for fault in ("bad_config_deploy", "memory_leak", "missing_index"):
+        assert any(fault in line and "supported" in line for line in lines), fault
+    assert any("expired_cert" in line and "planned" in line for line in lines)
     assert "easy" in result.output and "medium" in result.output
 
 

@@ -4,9 +4,15 @@ It reads only what the agent sends it, the alert message and the wrapped tool re
 the scenario's ground truth. So its diagnosis is right only when the tools show the cause. Each
 request is answered from what the conversation already holds:
 1. Look: the alert metric over the last 30 minutes, and the alerting service's deploys and config.
-2. Narrow: the newest of those deploys, and the service's ERROR logs over the same window.
+2. Narrow: the newest of those deploys, and the service's logs over the same window: ERROR lines
+   for an error_rate alert, WARN and above otherwise.
 3. Stop investigating.
-4. Diagnose: a deploy that changed config is the cause, so roll it back; otherwise "unknown".
+4. Diagnose from the newest deploy:
+   - it dropped an index (a removed `index.<table>.<column>` key): `missing_index`, recreate it;
+   - it changed other config: `bad_config_deploy`, roll it back;
+   - it changed no config, the alert is on memory_pct and memory kept rising: `memory_leak`,
+     roll it back;
+   - otherwise "unknown", with no fix.
 
 It is built for the supported faults and makes no claim beyond them.
 """
@@ -22,9 +28,12 @@ from responder.harness.guardrails import unwrap_tool_result
 from responder.incident import ModelInfo
 from responder.llm.client import LLMRequest, LLMResponse, make_tool_call
 from responder.llm.fake import FakeLLM, reply
+from responder.sim.state import INDEX_PREFIX
 from responder.types import (
     ActionName,
     Alert,
+    ConfigChange,
+    ConfigValue,
     DeployDetail,
     DeployList,
     Diagnosis,
@@ -37,6 +46,7 @@ from responder.types import (
 
 SCRIPTED_MODEL: Final = ModelInfo(alias="fake", model="scripted-offline", reasoning_effort=None)
 LOOK_BACK_MIN: Final = 30
+RISING_BY: Final = 2.0  # how much a metric must gain over the look-back to count as climbing
 _MAX_STEPS: Final = 50  # more than any budget allows; each step answers from the request
 
 _ALERT: Final = re.compile(r"<alert>\n(.*?)\n</alert>", re.DOTALL)
@@ -100,7 +110,7 @@ def _step(request: LLMRequest) -> LLMResponse:
             "service": service,
             "start_min": seen.start,
             "end_min": seen.now,
-            "level": "ERROR",
+            "level": "ERROR" if seen.alert.metric == "error_rate" else "WARN",
             "limit": 20,
         }
         calls.append(make_tool_call("search_logs", logs_args, "fake_5"))
@@ -128,38 +138,10 @@ def _read(request: LLMRequest) -> _Seen:
 
 def _diagnose(seen: _Seen) -> Diagnosis:
     alert = seen.alert
-    evidence: list[Evidence] = []
     detail = seen.result("get_deploy", DeployDetail)
-    changed = detail if detail is not None and detail[1].config_diff else None
-    if changed is not None:
-        call_id, found = changed
-        deploy, change = found.deploy, found.config_diff[0]
-        evidence += [
-            Evidence(
-                tool_call_id=call_id,
-                ref=deploy.id,
-                claim=f"{deploy.service} {deploy.version} was deployed at minute {deploy.ts}.",
-            ),
-            Evidence(
-                tool_call_id=call_id,
-                ref=change.key,
-                claim=f"That deploy changed {change.key} from {change.old} to {change.new}.",
-            ),
-        ]
     metrics = seen.result("get_metrics", MetricSeries)
-    if metrics is not None and metrics[1].points:
-        points = metrics[1].points
-        window = f"{points[0].t}-{points[-1].t}" if len(points) > 1 else f"{points[0].t}"
-        peak = max(point.v for point in points)
-        evidence.append(
-            Evidence(
-                tool_call_id=metrics[0],
-                ref=f"{alert.service}.{alert.metric}@{window}",
-                claim=f"{alert.metric} peaked at {peak:g} {metrics[1].unit}; "
-                f"the alert threshold is {alert.threshold:g}.",
-            )
-        )
     logs = seen.result("search_logs", LogResult)
+    evidence = [*_deploy_evidence(detail), *_metric_evidence(alert, metrics)]
     if logs is not None and logs[1].lines:
         line = logs[1].lines[-1]
         evidence.append(
@@ -171,30 +153,118 @@ def _diagnose(seen: _Seen) -> Diagnosis:
         )
     if not evidence:
         raise LLMError("scripted model: no tool result to cite")
-    if changed is None:
+    cause = _cause(alert, detail[1] if detail else None, metrics[1] if metrics else None)
+    if cause is None or detail is None:  # every cause comes from the deploy detail
         return Diagnosis(
             category=FaultType.UNKNOWN,
             culprit_service=alert.service,
-            summary="No recent deploy changed config; the cause is not clear from these checks.",
+            summary="The newest deploy does not explain the alert; the cause is not clear.",
             evidence=evidence,
             confidence=0.3,
             proposed_fix=None,
         )
-    deploy, change = changed[1].deploy, changed[1].config_diff[0]
-    summary = (
-        f"Deploy {deploy.id} to {deploy.service} at minute {deploy.ts} changed {change.key} "
-        f"from {change.old} to {change.new}; {alert.metric} rose above {alert.threshold:g} "
-        "after it."
-    )
+    category, summary, fix = cause
     return Diagnosis(
-        category=FaultType.BAD_CONFIG_DEPLOY,
-        culprit_service=deploy.service,
+        category=category,
+        culprit_service=detail[1].deploy.service,
         summary=summary[:400],
         evidence=evidence,
-        confidence=0.8,
-        proposed_fix=ProposedAction(
-            action=ActionName.ROLLBACK_DEPLOY,
-            params={"deploy_id": deploy.id},
-            rationale=f"Undo the config change made by {deploy.id}.",
-        ),
+        confidence=0.8 if category is not FaultType.MEMORY_LEAK else 0.7,
+        proposed_fix=fix,
     )
+
+
+def _cause(
+    alert: Alert, detail: DeployDetail | None, metrics: MetricSeries | None
+) -> tuple[FaultType, str, ProposedAction] | None:
+    if detail is None:
+        return None
+    deploy, diff = detail.deploy, detail.config_diff
+    rollback = ProposedAction(
+        action=ActionName.ROLLBACK_DEPLOY,
+        params={"deploy_id": deploy.id},
+        rationale=f"Undo {deploy.id}.",
+    )
+    dropped = next((c for c in diff if c.key.startswith(INDEX_PREFIX) and c.new is None), None)
+    if dropped is not None:
+        table, _, column = dropped.key.removeprefix(INDEX_PREFIX).partition(".")
+        summary = (
+            f"Deploy {deploy.id} to {deploy.service} at minute {deploy.ts} dropped the index on "
+            f"{table}.{column}; queries on it now scan the whole table and {alert.metric} rose "
+            f"above {alert.threshold:g}."
+        )
+        fix = ProposedAction(
+            action=ActionName.CREATE_INDEX,
+            params={"table": table, "column": column},
+            rationale=f"Recreate the index on {table}.{column} that {deploy.id} dropped.",
+        )
+        return FaultType.MISSING_INDEX, summary, fix
+    if diff:
+        change = diff[0]
+        summary = (
+            f"Deploy {deploy.id} to {deploy.service} at minute {deploy.ts} changed {change.key} "
+            f"from {change.old} to {change.new}; {alert.metric} rose above {alert.threshold:g} "
+            "after it."
+        )
+        fix = rollback.model_copy(
+            update={"rationale": f"Undo the config change made by {deploy.id}."}
+        )
+        return FaultType.BAD_CONFIG_DEPLOY, summary, fix
+    points = metrics.points if metrics is not None else []
+    if alert.metric == "memory_pct" and len(points) > 1 and points[-1].v - points[0].v >= RISING_BY:
+        summary = (
+            f"{alert.service} memory_pct kept climbing, from {points[0].v:g}% to "
+            f"{points[-1].v:g}% over minutes {points[0].t}-{points[-1].t}. The newest deploy, "
+            f"{deploy.id} ({deploy.version}) at minute {deploy.ts}, changed no config, so its "
+            "code is the likely leak."
+        )
+        fix = rollback.model_copy(
+            update={"rationale": f"Roll back {deploy.id}, whose new version leaks memory."}
+        )
+        return FaultType.MEMORY_LEAK, summary, fix
+    return None
+
+
+def _deploy_evidence(detail: tuple[str, DeployDetail] | None) -> list[Evidence]:
+    if detail is None:
+        return []
+    call_id, found = detail
+    deploy = found.deploy
+    evidence = [
+        Evidence(
+            tool_call_id=call_id,
+            ref=deploy.id,
+            claim=f"{deploy.service} {deploy.version} was deployed at minute {deploy.ts}.",
+        )
+    ]
+    if found.config_diff:
+        change = found.config_diff[0]
+        evidence.append(Evidence(tool_call_id=call_id, ref=change.key, claim=_change_claim(change)))
+    return evidence
+
+
+def _change_claim(change: ConfigChange) -> str:
+    if change.new is None:
+        return f"That deploy removed {change.key} (it was {_shown(change.old)})."
+    return f"That deploy changed {change.key} from {change.old} to {change.new}."
+
+
+def _shown(value: ConfigValue | None) -> str:
+    return "absent" if value is None else str(value)
+
+
+def _metric_evidence(alert: Alert, metrics: tuple[str, MetricSeries] | None) -> list[Evidence]:
+    if metrics is None or not metrics[1].points:
+        return []
+    call_id, series = metrics
+    points = series.points
+    window = f"{points[0].t}-{points[-1].t}" if len(points) > 1 else f"{points[0].t}"
+    peak = max(point.v for point in points)
+    return [
+        Evidence(
+            tool_call_id=call_id,
+            ref=f"{alert.service}.{alert.metric}@{window}",
+            claim=f"{alert.metric} peaked at {peak:g} {series.unit}; "
+            f"the alert threshold is {alert.threshold:g}.",
+        )
+    ]

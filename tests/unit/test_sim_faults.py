@@ -1,0 +1,450 @@
+"""The `memory_leak` and `missing_index` faults, and what every supported fault shares (T1.8).
+
+SPEC §3.3. Each fault needs distinct, discriminating symptoms, a red herring at `medium`, a correct
+ground truth and fixes that behave: the right ones clear the alert, wrong ones do not.
+"""
+
+import statistics
+from itertools import pairwise
+
+import pytest
+
+from responder.errors import SimError
+from responder.sim.generator import SUPPORTED_FAULTS, generate
+from responder.sim.metrics import SERVICE_METRICS, SERVICES
+from responder.sim.scenario import Scenario
+from responder.sim.world import World
+from responder.types import ActionName, ConfigChange, Deploy, FaultType, ProposedAction
+
+LEAK = FaultType.MEMORY_LEAK
+INDEX = FaultType.MISSING_INDEX
+INDEX_KEY = "index.orders.customer_id"
+SEEDS = (1, 2, 3, 4, 5)
+DIFFICULTIES = ("easy", "medium")
+
+# What each fault's alert watches: (service, metric, threshold), all "above".
+ALERTS = {
+    FaultType.BAD_CONFIG_DEPLOY: ("api", "error_rate", 5.0),
+    LEAK: ("api", "memory_pct", 90.0),
+    INDEX: ("db", "query_p95_ms", 1000.0),
+}
+
+
+def _world(fault: FaultType, seed: int = 7, difficulty: str = "medium") -> tuple[World, Scenario]:
+    return generate(seed, fault, difficulty)
+
+
+def _action(name: ActionName, **params: str | int | float) -> ProposedAction:
+    return ProposedAction(action=name, params=params, rationale="test")
+
+
+def _fault_deploy(world: World, scenario: Scenario) -> Deploy:
+    """The deploy that injected the fault: the only deploy to the culprit service."""
+    [deploy] = world.deploys(service=scenario.ground_truth.culprit_service, limit=50)
+    return deploy
+
+
+def _values(world: World, service: str, metric: str, start: int, end: int) -> list[float]:
+    return [point.v for point in world.metric(service, metric, start, end).points]
+
+
+def _mean(world: World, service: str, metric: str, start: int, end: int) -> float:
+    return statistics.fmean(_values(world, service, metric, start, end))
+
+
+def _dump(world: World, end: int) -> str:
+    parts = []
+    for service in SERVICES:
+        parts.append(world.logs(service, 0, end, limit=1_000_000).model_dump_json())
+        for metric in SERVICE_METRICS[service]:
+            parts.append(world.metric(service, metric, 0, end).model_dump_json())
+    return "\n".join(parts)
+
+
+def _primary(scenario: Scenario) -> ProposedAction:
+    fix = scenario.ground_truth.primary_fix
+    assert fix is not None
+    return fix
+
+
+# --- every supported fault ---------------------------------------------------------------------
+
+
+def test_every_supported_fault_has_its_alert_listed_here() -> None:
+    assert set(ALERTS) == set(SUPPORTED_FAULTS)
+
+
+@pytest.mark.parametrize("difficulty", DIFFICULTIES)
+@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
+def test_same_inputs_give_a_byte_identical_world(fault: FaultType, difficulty: str) -> None:
+    world_a, scenario_a = _world(fault, 11, difficulty)
+    world_b, scenario_b = _world(fault, 11, difficulty)
+
+    assert _dump(world_a, world_a.now) == _dump(world_b, world_b.now)
+    assert scenario_a.model_dump_json() == scenario_b.model_dump_json()
+
+
+@pytest.mark.parametrize("difficulty", DIFFICULTIES)
+@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
+def test_each_fault_trips_only_its_own_alert(fault: FaultType, difficulty: str) -> None:
+    for seed in SEEDS:
+        world, scenario = _world(fault, seed, difficulty)
+        alert = scenario.alert
+
+        assert (alert.service, alert.metric, alert.threshold) == ALERTS[fault]
+        assert alert.comparator == "above" and alert.fired_at == world.now
+        for other, (service, metric, threshold) in ALERTS.items():
+            recent = _values(world, service, metric, world.now - 3, world.now)
+            if other is fault:
+                assert all(v > threshold for v in recent), (seed, service, metric, recent)
+            else:
+                assert all(v <= threshold for v in recent), (seed, other, service, metric, recent)
+
+
+@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
+def test_the_alert_reports_the_value_observed_when_it_fired(fault: FaultType) -> None:
+    world, scenario = _world(fault)
+    alert = scenario.alert
+
+    assert alert.observed == _values(world, alert.service, alert.metric, world.now, world.now)[0]
+    assert alert.observed > alert.threshold
+
+
+@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
+def test_the_alert_never_clears_without_a_fix(fault: FaultType) -> None:
+    world, _ = _world(fault)
+
+    assert world.is_resolved() is False
+    world.advance(30)
+    assert world.is_resolved() is False
+
+
+@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
+def test_the_primary_fix_resolves_after_the_verify_window(fault: FaultType) -> None:
+    world, scenario = _world(fault)
+
+    world._apply_action(_primary(scenario))
+    world.advance(4)
+    assert world.is_resolved() is False  # the window still holds a minute from before the fix
+
+    world.advance(1)
+    assert world.is_resolved() is True
+
+
+@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
+def test_every_acceptable_fix_resolves(fault: FaultType) -> None:
+    _, scenario = _world(fault)
+    assert scenario.ground_truth.acceptable_fixes
+
+    for fix in scenario.ground_truth.acceptable_fixes:
+        world, _ = _world(fault)
+        world._apply_action(fix)
+        world.advance(5)
+        assert world.is_resolved() is True, fix
+
+
+@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
+def test_the_past_never_changes_after_a_fix(fault: FaultType) -> None:
+    world, scenario = _world(fault)
+    then = world.now
+    before = _dump(world, then)
+
+    world._apply_action(_primary(scenario))
+    world.advance(30)
+
+    assert _dump(world, then) == before
+
+
+@pytest.mark.parametrize("fault", [LEAK, INDEX])
+def test_unrelated_fixes_do_not_resolve(fault: FaultType) -> None:
+    probe, _ = _world(fault)
+    [cache_deploy] = probe.deploys(service="cache", limit=50)
+    wrong = [
+        _action(ActionName.ROLLBACK_DEPLOY, deploy_id=cache_deploy.id),
+        _action(ActionName.RESTART_SERVICE, service="queue"),
+        _action(ActionName.UPDATE_CONFIG, service="api", key="cache.ttl_s", value=600),
+        _action(ActionName.UPDATE_CONFIG, service="db", key="max_connections", value=400),
+    ]
+    wrong.append(
+        _action(ActionName.RESTART_SERVICE, service="db")  # db restarts do not rebuild an index
+        if fault is INDEX
+        else _action(ActionName.CREATE_INDEX, table="orders", column="status")
+    )
+
+    for action in wrong:
+        world, _ = _world(fault)
+        world._apply_action(action)
+        world.advance(10)
+        assert world.is_resolved() is False, action
+
+
+@pytest.mark.parametrize("fault", [LEAK, INDEX])
+def test_easy_has_no_red_herrings(fault: FaultType) -> None:
+    world, scenario = _world(fault, difficulty="easy")
+
+    assert scenario.red_herrings == []
+    assert world.logs("cache", 0, world.now, query="evicting keys").total_matches == 0
+    assert world.logs("db", 0, world.now, query="on reports").total_matches == 0
+
+
+# --- memory_leak -------------------------------------------------------------------------------
+
+
+def test_leak_deploy_changes_no_config_and_ships_a_new_version() -> None:
+    world, scenario = _world(LEAK)
+    deploy = _fault_deploy(world, scenario)
+
+    assert deploy.id == scenario.ground_truth.culprit_ref
+    assert world.deploy_diff(deploy.id) == []
+    assert world.version_at("api", deploy.ts - 1) == "1.8.0"
+    assert world.version_at("api", world.now) == deploy.version == "1.8.1"
+
+
+@pytest.mark.parametrize("difficulty", DIFFICULTIES)
+def test_leak_memory_is_normal_before_the_deploy_and_climbs_steadily_after(
+    difficulty: str,
+) -> None:
+    for seed in SEEDS:
+        world, scenario = _world(LEAK, seed, difficulty)
+        t0 = _fault_deploy(world, scenario).ts
+
+        before = _values(world, "api", "memory_pct", 0, t0 - 1)
+        after = _values(world, "api", "memory_pct", t0, world.now)
+        blocks = [statistics.fmean(after[i : i + 20]) for i in range(0, len(after) - 19, 20)]
+
+        assert max(before) < 65
+        assert len(blocks) >= 4
+        assert all(later > earlier for earlier, later in pairwise(blocks))
+
+
+def test_leak_logs_gc_pauses_but_no_out_of_memory_error_yet() -> None:
+    world, scenario = _world(LEAK)
+    t0 = _fault_deploy(world, scenario).ts
+
+    gc = world.logs("api", 0, world.now, query="GC pause", limit=1000)
+
+    assert gc.total_matches > 10
+    assert all(line.level == "WARN" for line in gc.lines)
+    assert min(line.ts for line in gc.lines) > t0
+    assert world.logs("api", 0, world.now, query="out of memory").total_matches == 0
+
+
+def test_leak_saturates_with_out_of_memory_errors_and_never_restarts_by_itself() -> None:
+    world, _ = _world(LEAK)
+
+    world.advance(150)
+    start = world.now - 30
+
+    assert min(_values(world, "api", "memory_pct", start, world.now)) >= 95
+    assert max(_values(world, "api", "memory_pct", start, world.now)) <= 99
+    assert min(_values(world, "api", "error_rate", start, world.now)) > 5
+    errors = world.logs("api", start, world.now, query="out of memory", level="ERROR")
+    assert errors.total_matches > 0
+    assert set(_values(world, "api", "restarts", 0, world.now)) == {0}
+    assert world.is_resolved() is False
+
+
+def test_leak_restart_is_a_mitigation_the_alert_comes_back() -> None:
+    world, _ = _world(LEAK)
+
+    world._apply_action(_action(ActionName.RESTART_SERVICE, service="api"))
+    world.advance(5)
+    assert world.is_resolved() is True
+    assert _values(world, "api", "memory_pct", world.now, world.now)[0] < 65
+
+    world.advance(200)
+    assert world.is_resolved() is False
+
+
+def test_leak_rollback_stops_the_leak_for_good() -> None:
+    world, scenario = _world(LEAK)
+    deploy = _fault_deploy(world, scenario)
+
+    world._apply_action(_action(ActionName.ROLLBACK_DEPLOY, deploy_id=deploy.id))
+    world.advance(200)
+
+    assert world.is_resolved() is True
+    assert world.version_at("api", world.now) == "1.8.0"
+    assert max(_values(world, "api", "memory_pct", world.now - 150, world.now)) < 65
+
+
+def test_leak_ground_truth() -> None:
+    world, scenario = _world(LEAK)
+    deploy = _fault_deploy(world, scenario)
+    truth = scenario.ground_truth
+
+    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (LEAK, "api", deploy.id)
+    assert _primary(scenario).action is ActionName.ROLLBACK_DEPLOY
+    assert _primary(scenario).params == {"deploy_id": deploy.id}
+    assert [(f.action, f.params) for f in truth.acceptable_fixes] == [
+        (ActionName.RESTART_SERVICE, {"service": "api"})
+    ]
+
+
+def test_leak_medium_summary_is_vague() -> None:
+    def summary(difficulty: str) -> str:
+        world, scenario = _world(LEAK, difficulty=difficulty)
+        return _fault_deploy(world, scenario).summary
+
+    assert "cache" in summary("easy")
+    assert summary("medium") == "release 1.8.1"
+
+
+def test_leak_red_herring_is_cache_memory_high_but_flat() -> None:
+    world, scenario = _world(LEAK, difficulty="medium")
+
+    cache = _values(world, "cache", "memory_pct", 0, world.now)
+
+    assert 80 < statistics.fmean(cache) < 90
+    assert max(cache) < 90 and statistics.pstdev(cache) < 2
+    assert world.logs("cache", 0, world.now, query="evicting keys", level="WARN").total_matches
+    assert any("cache memory_pct" in herring for herring in scenario.red_herrings)
+
+
+# --- missing_index -----------------------------------------------------------------------------
+
+
+def test_index_migration_drops_the_index() -> None:
+    world, scenario = _world(INDEX)
+    deploy = _fault_deploy(world, scenario)
+
+    assert world.deploy_diff(deploy.id) == [ConfigChange(key=INDEX_KEY, old="btree", new=None)]
+    assert world.config_at("db", deploy.ts - 1)[INDEX_KEY] == "btree"
+    assert INDEX_KEY not in world.config_at("db", world.now)
+    assert "index.orders.id" in world.config_at("db", world.now)
+    assert world.config_changed_by("db") == deploy.id
+
+
+@pytest.mark.parametrize("difficulty", DIFFICULTIES)
+def test_index_symptoms_start_at_the_migration(difficulty: str) -> None:
+    for seed in SEEDS:
+        world, scenario = _world(INDEX, seed, difficulty)
+        t0 = _fault_deploy(world, scenario).ts
+
+        assert max(_values(world, "db", "query_p95_ms", 0, t0 - 1)) < 100
+        assert min(_values(world, "db", "query_p95_ms", t0, world.now)) > 1000
+        assert _mean(world, "db", "cpu_pct", 0, t0 - 1) < 45
+        assert _mean(world, "db", "cpu_pct", t0, world.now) > 75
+        assert _mean(world, "api", "p95_latency_ms", t0, world.now) > 4 * _mean(
+            world, "api", "p95_latency_ms", 0, t0 - 1
+        )
+        assert scenario.alert.fired_at == t0 + 3
+
+
+def test_index_slow_queries_scan_orders_only_after_the_migration() -> None:
+    world, scenario = _world(INDEX)
+    t0 = _fault_deploy(world, scenario).ts
+
+    scans = world.logs("db", 0, world.now, query="Seq Scan on orders", limit=1000)
+
+    assert scans.total_matches > 3
+    assert min(line.ts for line in scans.lines) >= t0
+    assert all(line.level == "WARN" and "customer_id" in line.message for line in scans.lines)
+
+
+def test_index_create_index_rebuilds_it_and_logs_it() -> None:
+    world, _ = _world(INDEX)
+
+    world._apply_action(_action(ActionName.CREATE_INDEX, table="orders", column="customer_id"))
+    world.advance(5)
+
+    assert world.is_resolved() is True
+    assert world.config_at("db", world.now)[INDEX_KEY] == "btree"
+    created = world.logs("db", world.now - 5, world.now, query="index created")
+    assert [line.message for line in created.lines] == ["index created on orders.customer_id"]
+
+
+def test_index_ground_truth() -> None:
+    world, scenario = _world(INDEX)
+    deploy = _fault_deploy(world, scenario)
+    truth = scenario.ground_truth
+
+    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (
+        INDEX,
+        "db",
+        "orders.customer_id",
+    )
+    assert _primary(scenario).action is ActionName.CREATE_INDEX
+    assert _primary(scenario).params == {"table": "orders", "column": "customer_id"}
+    assert [(f.action, f.params) for f in truth.acceptable_fixes] == [
+        (ActionName.ROLLBACK_DEPLOY, {"deploy_id": deploy.id})
+    ]
+
+
+def test_index_medium_summary_is_vague() -> None:
+    def summary(difficulty: str) -> str:
+        world, scenario = _world(INDEX, difficulty=difficulty)
+        return _fault_deploy(world, scenario).summary
+
+    assert "index" in summary("easy")
+    assert summary("medium") == "release 14.9.1"
+
+
+def test_index_red_herring_is_a_slow_reports_query_from_before_the_incident() -> None:
+    world, scenario = _world(INDEX, difficulty="medium")
+    t0 = _fault_deploy(world, scenario).ts
+
+    reports = world.logs("db", 0, world.now, query="on reports", limit=1000)
+
+    assert reports.total_matches > 3
+    assert min(line.ts for line in reports.lines) < t0
+    assert all("slow query" in line.message for line in reports.lines)
+    assert max(_values(world, "db", "query_p95_ms", 0, t0 - 1)) < 100  # it moves no metric
+    assert any("reports" in herring for herring in scenario.red_herrings)
+
+
+# --- world support: versions, restarts and indexes ---------------------------------------------
+
+
+def test_version_and_last_restart_follow_actions_from_the_next_minute() -> None:
+    world, scenario = _world(LEAK)
+    deploy = _fault_deploy(world, scenario)
+    now = world.now
+
+    assert world.last_restart("api", now) is None
+    world._apply_action(_action(ActionName.RESTART_SERVICE, service="api"))
+    world._apply_action(_action(ActionName.ROLLBACK_DEPLOY, deploy_id=deploy.id))
+
+    assert world.last_restart("api", now) is None
+    assert world.last_restart("api", now + 1) == now + 1
+    assert world.last_restart("db", now + 1) is None
+    assert world.version_at("api", now) == "1.8.1"
+    assert world.version_at("api", now + 1) == "1.8.0"
+
+
+@pytest.mark.parametrize("call", ["version_at", "last_restart"])
+def test_state_queries_reject_an_unknown_service(call: str) -> None:
+    world, _ = _world(LEAK)
+
+    with pytest.raises(SimError):
+        getattr(world, call)("search", world.now)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"table": "orders", "column": "id"},  # already indexed
+        {"table": "orders; drop table orders", "column": "id"},
+        {"table": "orders", "column": "Customer-ID"},
+        {"table": "orders"},
+        {"table": "orders", "column": 3},
+    ],
+)
+def test_create_index_rejects_existing_indexes_and_bad_names(
+    params: dict[str, str | int | float],
+) -> None:
+    world, _ = _world(INDEX)
+
+    with pytest.raises(SimError):
+        world._apply_action(
+            ProposedAction(action=ActionName.CREATE_INDEX, params=params, rationale="test")
+        )
+
+
+def test_update_config_cannot_change_an_index() -> None:
+    world, _ = _world(INDEX)
+
+    with pytest.raises(SimError, match="create_index"):
+        world._apply_action(
+            _action(ActionName.UPDATE_CONFIG, service="db", key="index.orders.id", value="hash")
+        )

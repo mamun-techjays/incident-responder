@@ -73,7 +73,11 @@ def test_the_app_starts_with_a_run_form_and_no_action_buttons(traces: Path) -> N
     assert not at.exception
     assert [button.key for button in at.button] == ["run", "open"]
     assert at.selectbox(key="model").options == ["fake"]
-    assert at.selectbox(key="fault").options == [FaultType.BAD_CONFIG_DEPLOY.value]
+    assert at.selectbox(key="fault").options == [
+        "bad_config_deploy",
+        "memory_leak",
+        "missing_index",
+    ]
     assert at.button(key="open").disabled  # no traces yet
 
 
