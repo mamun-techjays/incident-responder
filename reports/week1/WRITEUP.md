@@ -4,7 +4,7 @@
 I built an AI assistant that finds the cause of computer outages, citing data for each claim. It practises on a simulator (a fake system) and runs on LangGraph, a toolkit for multi-step AI.
 
 ## What worked (and how I checked it)
-On 9 fake outages with known causes, kept aside while I adjusted it, my assistant found the right cause every time. 620 automated checks pass offline, confirming a fake outage always plays out the same way and that planted fake passwords never reach the AI. Not done: applying fixes, a larger test, or other AI models.
+On 9 fake outages with known causes, kept aside while I adjusted it, my assistant found the right cause every time. 675 automated checks pass offline, confirming a fake outage always plays out the same way and that planted fake passwords never reach the AI. Not done: applying fixes, a larger test, or other AI models.
 
 ## What I'd reuse
 I'd reuse my outage assistant's practice system with built-in answers, so a program grades the AI. A rule-following stand-in for the AI makes those checks free and repeatable.

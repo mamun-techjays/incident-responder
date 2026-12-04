@@ -28,7 +28,7 @@ Known gap: for `missing_index` the model always proposes rolling back the migrat
 | `20261204T051055Z-0b26ea` | bad_config_deploy-medium-s7 | bad_config_deploy | yes | rollback_deploy (primary) | 5 | 4 | 10,982 | $0.0107 | 16.6s |
 | `20261204T051121Z-bd4b18` | memory_leak-medium-s1 | memory_leak | yes | rollback_deploy (primary) | 12 | 6 | 32,741 | $0.0273 | 17.6s |
 | `20261204T051141Z-bdef7b` | memory_leak-medium-s2 | memory_leak | yes | rollback_deploy (primary) | 12 | 8 | 42,336 | $0.0346 | 27.8s |
-| `20261204T051211Z-a82e21` | memory_leak-medium-s3 | bad_config_deploy | **no** | rollback_deploy (primary) | 12 | 6 | 38,827 | $0.0317 | 19.8s |
+| `20261204T051211Z-a82e21` (sample) | memory_leak-medium-s3 | bad_config_deploy | **no** | rollback_deploy (primary) | 12 | 6 | 38,827 | $0.0317 | 19.8s |
 | `20261204T051233Z-a914ef` (sample) | missing_index-medium-s1 | bad_config_deploy | **no** | rollback_deploy (acceptable) | 5 | 4 | 11,766 | $0.0113 | 18.4s |
 | `20261204T051254Z-f38518` | missing_index-medium-s2 | bad_config_deploy | **no** | rollback_deploy (acceptable) | 5 | 4 | 12,206 | $0.0116 | 15.0s |
 | `20261204T051312Z-52fd34` | missing_index-medium-s3 | bad_config_deploy | **no** | rollback_deploy (acceptable) | 5 | 4 | 11,099 | $0.0105 | 16.8s |
@@ -40,7 +40,7 @@ Known gap: for `missing_index` the model always proposes rolling back the migrat
 | `20261204T051512Z-4a825b` (sample) | bad_config_deploy-medium-s7 | bad_config_deploy | yes | rollback_deploy (primary) | 5 | 4 | 11,143 | $0.0104 | 15.3s |
 | `20261204T051530Z-d56cc3` | memory_leak-medium-s1 | memory_leak | yes | rollback_deploy (primary) | 12 | 8 | 46,325 | $0.0383 | 23.2s |
 | `20261204T051555Z-d1040b` (sample) | memory_leak-medium-s2 | memory_leak | yes | rollback_deploy (primary) | 12 | 7 | 30,810 | $0.0266 | 22.8s |
-| `20261204T051620Z-c0249c` | memory_leak-medium-s3 | memory_leak | yes | rollback_deploy (primary) | 12 | 7 | 38,438 | $0.0320 | 23.4s |
+| `20261204T051620Z-c0249c` (sample) | memory_leak-medium-s3 | memory_leak | yes | rollback_deploy (primary) | 12 | 7 | 38,438 | $0.0320 | 23.4s |
 | `20261204T051646Z-517bd9` (sample) | missing_index-medium-s1 | missing_index | yes | rollback_deploy (acceptable) | 5 | 4 | 11,144 | $0.0108 | 21.0s |
 | `20261204T051709Z-ff2d54` | missing_index-medium-s2 | missing_index | yes | rollback_deploy (acceptable) | 5 | 4 | 12,124 | $0.0110 | 13.0s |
 | `20261204T051724Z-bc4f53` | missing_index-medium-s3 | missing_index | yes | rollback_deploy (acceptable) | 6 | 4 | 12,337 | $0.0117 | 14.8s |

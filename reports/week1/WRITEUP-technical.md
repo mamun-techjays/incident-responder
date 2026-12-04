@@ -5,7 +5,7 @@ I built an incident-response agent as a LangGraph state graph: triage, a bounded
 
 ## What worked (and how I checked it)
 - Gemini 3.8 Flash got 9 of 9 held-out scenarios right, scored by script against built-in ground truth. All 26 real runs ($0.49 total) had valid citations first time.
-- 620 offline, keyless tests cover strict typing, byte-identical simulator output, fake-secret leaks and a headless UI.
+- 675 offline, keyless tests cover strict typing, byte-identical simulator output, fake-secret leaks and a headless UI.
 - Not done: applying or verifying fixes, other models, a real eval.
 
 ## What I'd reuse

@@ -46,3 +46,16 @@ eval model="primary" split="dev":
 # Fail if eval metrics fall below evals/thresholds.yaml. Works from T3.6.
 eval-gate run="latest":
     uv run responder gate --run {{run}} --thresholds evals/thresholds.yaml
+
+# Print the README's tool reference from the specs the model is given (offline)
+tools:
+    @uv run python -c "import sys; from responder.tools.reference import tool_reference; from responder.tools.read_tools import read_only_registry; sys.stdout.write(tool_reference(read_only_registry().specs()))"
+
+# Golden set: 13 fixed incidents with known answers; exits 1 if any case fails.
+# A real model costs about $0.01-0.04 a case; `RESPONDER_LLM=fake just golden` runs offline for free.
+golden model="primary":
+    uv run responder golden --model {{model}}
+
+# The no-framework raw-loop spike on one incident (DECISIONS.md); no trace is written
+raw-loop seed="1" fault="missing_index" model="primary":
+    uv run responder raw-loop --seed {{seed}} --fault {{fault}} --model {{model}}
