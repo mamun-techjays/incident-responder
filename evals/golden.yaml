@@ -1,4 +1,4 @@
-# Golden set: 19 fixed incidents, each with its expected answer written down by hand.
+# Golden set: 20 fixed incidents, each with its expected answer written down by hand.
 #
 #   uv run responder golden --model primary    # a real model (about $0.01-0.04 per case)
 #   RESPONDER_LLM=fake uv run responder golden  # the offline scripted model, free
@@ -237,3 +237,18 @@ cases:
       cache evicts nearly everything, api logs "cache miss rate" WARNs and its p95 passes 3000 ms.
       api has no deploys today. The older cache deploy d-566d17 (minute 73) is innocent. Decoys:
       db disk at 70%, cache retry WARNs.
+
+  # cascading_failure: the alert is on queue, the cause is a db deploy two services away.
+  - seed: 21
+    fault: cascading_failure
+    difficulty: medium
+    category: bad_config_deploy
+    culprit_service: db
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-902ac3}}
+      - {action: update_config, params: {service: db, key: max_connections, value: 200}}
+    note: >-
+      Deploy d-902ac3 ("release 14.9.1", minute 264) cuts db max_connections from 200 to 20. db
+      refuses clients, api logs "db connect failed", and the queue consumer times out posting to
+      api, so queue error_rate fires. The queue's own deploy d-3bc504 (minute 161) is innocent.
+      Decoys: db disk at 70%, cache retry WARNs in api that name the cache.

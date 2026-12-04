@@ -28,6 +28,7 @@ TIMEOUT_KEY = "upstream.timeout_ms"
 CONN_LEAK = FaultName.CONNECTION_LEAK
 FULL_POOL_LINE = "timeout acquiring db connection from pool (100/100 in use)"
 SMALL_CACHE = FaultName.CACHE_TOO_SMALL
+CASCADE = FaultName.CASCADING_FAILURE
 SEEDS = (1, 2, 3, 4, 5)
 DIFFICULTIES = ("easy", "medium")
 
@@ -44,6 +45,7 @@ ALERTS: dict[FaultName, tuple[str, str, float]] = {
     FaultName.DOWNSTREAM_TIMEOUT: ("api", "error_rate", 5.0),
     FaultName.CONNECTION_LEAK: ("api", "error_rate", 5.0),
     FaultName.CACHE_TOO_SMALL: ("api", "p95_latency_ms", 3000.0),
+    CASCADE: ("queue", "error_rate", 5.0),
 }
 
 
@@ -872,6 +874,67 @@ def test_cache_restarts_and_old_deploys_do_not_resolve() -> None:
         _action(ActionName.ROLLBACK_DEPLOY, deploy_id=background.id),
     ):
         world, _ = _world(SMALL_CACHE)
+        world._apply_action(wrong)
+        world.advance(10)
+        assert world.is_resolved() is False, wrong
+
+
+# --- cascading_failure -------------------------------------------------------------------------
+
+QUEUE_TIMEOUT = "consumer: POST api /v1/orders timed out after 5000 ms"
+API_NO_CONNECTION = "db connect failed: too many clients"
+DB_FULL = "FATAL: sorry, too many clients already (max_connections=20)"
+
+
+def test_the_alert_is_on_the_queue_and_the_cause_two_hops_away() -> None:
+    world, scenario = _world(CASCADE)
+    deploy = _fault_deploy(world, scenario)
+
+    assert scenario.alert.service == "queue" and scenario.ground_truth.culprit_service == "db"
+    assert [(c.key, c.old, c.new) for c in world.deploy_diff(deploy.id)] == [
+        ("max_connections", 200, 20)
+    ]
+    assert world.deploys(service="api", limit=50) == []  # nothing changed in the api
+    assert set(_values(world, "db", "connections_used", deploy.ts, world.now)) == {20.0}
+    for service, message in (("queue", QUEUE_TIMEOUT), ("api", API_NO_CONNECTION), ("db", DB_FULL)):
+        errors = world.logs(service, deploy.ts, world.now, level="ERROR", limit=1000).lines
+        assert errors and {e.message for e in errors} == {message}, service
+        before = world.logs(service, 0, deploy.ts - 1, level="ERROR", limit=10).lines
+        assert before == [], service
+
+
+def test_cascading_failure_ground_truth() -> None:
+    world, scenario = _world(CASCADE)
+    deploy = _fault_deploy(world, scenario)
+    truth = scenario.ground_truth
+
+    assert scenario.fault is CASCADE
+    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (
+        FaultType.BAD_CONFIG_DEPLOY,
+        "db",
+        "max_connections",
+    )
+    assert (_primary(scenario).action, _primary(scenario).params) == (
+        ActionName.ROLLBACK_DEPLOY,
+        {"deploy_id": deploy.id},
+    )
+    [restore] = truth.acceptable_fixes
+    assert (restore.action, restore.params) == (
+        ActionName.UPDATE_CONFIG,
+        {"service": "db", "key": "max_connections", "value": 200},
+    )
+
+
+def test_cascading_restarts_and_the_queue_deploy_do_not_resolve() -> None:
+    probe, _ = _world(CASCADE)
+    queue_deploy = _newest(probe, "queue")  # the morning's logging change
+    for wrong in (
+        _action(ActionName.RESTART_SERVICE, service="queue"),
+        _action(ActionName.RESTART_SERVICE, service="api"),
+        _action(ActionName.RESTART_SERVICE, service="db"),
+        _action(ActionName.ROLLBACK_DEPLOY, deploy_id=queue_deploy.id),
+    ):
+        world, _ = _world(CASCADE)
         world._apply_action(wrong)
         world.advance(10)
         assert world.is_resolved() is False, wrong

@@ -18,7 +18,7 @@ from responder.incident import IncidentRun, ModelInfo, new_run_id, run_incident
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import MemorySink, TraceEvent, is_valid_run_id, read_trace
 from responder.sim.generator import SUPPORTED_FAULTS, generate
-from responder.types import FaultName, FaultType, Outcome, RunResult
+from responder.types import FaultName, FaultType, LogResult, Outcome, RunResult
 
 pytestmark = pytest.mark.integration
 
@@ -149,6 +149,20 @@ def test_scripted_model_follows_the_logs_to_the_cache(tmp_path: Path, difficulty
     diagnosis = run.result.diagnosis
     assert diagnosis is not None
     assert (diagnosis.category, diagnosis.culprit_service) == (FaultType.BAD_CONFIG_DEPLOY, "cache")
+
+
+def test_scripted_model_traces_queue_to_api_to_db(tmp_path: Path) -> None:
+    run = _run(tmp_path, 21, "medium", fault=FaultName.CASCADING_FAILURE)
+
+    assert _deploys_listed(run) == ["queue", "api", "db"]
+    api_logs = next(
+        r for r in run.state.tool_records if r.tool == "search_logs" and r.args["service"] == "api"
+    )
+    assert isinstance(api_logs.result, LogResult)
+    assert any("retrying cache GET" in line.message for line in api_logs.result.lines)  # a decoy
+    diagnosis = run.result.diagnosis
+    assert diagnosis is not None
+    assert (diagnosis.category, diagnosis.culprit_service) == (FaultType.BAD_CONFIG_DEPLOY, "db")
 
 
 def test_scripted_model_does_not_follow_when_the_alert_service_explains_it(tmp_path: Path) -> None:
