@@ -15,7 +15,7 @@ from responder.agent.scripted import SCRIPTED_MODEL, scripted_llm
 from responder.config import load_agent_config
 from responder.incident import run_incident
 from responder.observability.trace import read_trace
-from responder.sim.generator import generate
+from responder.sim.generator import SUPPORTED_FAULTS, generate
 from responder.types import FaultName, LogResult, ToolRecord
 
 pytestmark = pytest.mark.integration
@@ -73,11 +73,8 @@ def test_the_app_starts_with_a_run_form_and_no_action_buttons(traces: Path) -> N
     assert not at.exception
     assert [button.key for button in at.button] == ["run", "open"]
     assert at.selectbox(key="model").options == ["fake"]
-    assert at.selectbox(key="fault").options == [
-        "bad_config_deploy",
-        "memory_leak",
-        "missing_index",
-    ]
+    assert at.selectbox(key="fault").options == [fault.value for fault in SUPPORTED_FAULTS]
+    assert len(SUPPORTED_FAULTS) >= 4  # the demo incidents are offered, not just the first three
     assert at.button(key="open").disabled  # no traces yet
 
 

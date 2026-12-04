@@ -4,6 +4,7 @@ SPEC §3.3. Each fault needs distinct, discriminating symptoms, a red herring at
 ground truth and fixes that behave: the right ones clear the alert, wrong ones do not.
 """
 
+import re
 import statistics
 from itertools import pairwise
 
@@ -19,6 +20,7 @@ from responder.types import ActionName, ConfigChange, Deploy, FaultName, FaultTy
 LEAK = FaultName.MEMORY_LEAK
 INDEX = FaultName.MISSING_INDEX
 INDEX_KEY = "index.orders.customer_id"
+DISK = FaultName.DISK_FULL
 SEEDS = (1, 2, 3, 4, 5)
 DIFFICULTIES = ("easy", "medium")
 
@@ -29,6 +31,7 @@ ALERTS: dict[FaultName, tuple[str, str, float]] = {
     FaultName.BAD_CONFIG_DEPLOY: ("api", "error_rate", 5.0),
     LEAK: ("api", "memory_pct", 90.0),
     INDEX: ("db", "query_p95_ms", 1000.0),
+    FaultName.DISK_FULL: ("db", "disk_pct", 95.0),
 }
 
 
@@ -469,3 +472,79 @@ def test_update_config_cannot_change_an_index() -> None:
         world._apply_action(
             _action(ActionName.UPDATE_CONFIG, service="db", key="index.orders.id", value="hash")
         )
+
+
+# --- disk_full --------------------------------------------------------------------------------
+
+
+def test_disk_fills_steadily_with_no_deploy() -> None:
+    world, _ = _world(DISK)
+
+    assert world.deploys(service="db", limit=50) == []
+    values = _values(world, "db", "disk_pct", world.now - 90, world.now)
+    assert all(later >= earlier - 1.0 for earlier, later in pairwise(values))
+    assert values[0] < 75.0 and values[-1] > 99.0
+
+
+def test_disk_full_logs_rising_usage_then_failed_writes() -> None:
+    world, _ = _world(DISK)
+
+    warns = world.logs("db", 0, world.now, level="WARN", query="disk usage at", limit=1000).lines
+    shown = [int(m.group(1)) for w in warns if (m := re.search(r"at (\d+)% on ", w.message))]
+    assert len(shown) == len(warns) >= 3
+    assert shown == sorted(shown) and shown[0] >= 75
+    assert all(w.message.endswith("% on /var/lib/postgresql") for w in warns)
+    errors = world.logs("db", world.now - 10, world.now, level="ERROR", limit=100).lines
+    assert errors
+    assert all("No space left on device" in e.message for e in errors)
+
+
+def test_disk_full_has_no_flat_70_percent_red_herring() -> None:
+    world, scenario = _world(DISK, difficulty="medium")
+
+    assert scenario.red_herrings  # the other medium decoys stay
+    assert not any("disk" in herring for herring in scenario.red_herrings)
+    assert world.logs("db", 0, world.now, query="disk usage at 70%", limit=10).lines == []
+
+
+def test_disk_full_ground_truth() -> None:
+    _, scenario = _world(DISK)
+    truth = scenario.ground_truth
+
+    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (
+        FaultType.DISK_FULL,
+        "db",
+        "/var/lib/postgresql",
+    )
+    assert (_primary(scenario).action, _primary(scenario).params) == (
+        ActionName.FREE_DISK,
+        {"service": "db"},
+    )
+    assert truth.acceptable_fixes == []
+
+
+def test_freeing_the_disk_keeps_it_low_for_an_hour() -> None:
+    world, scenario = _world(DISK)
+    fixed_from = world.now + 1
+
+    world._apply_action(_primary(scenario))
+    world.advance(60)
+
+    assert max(_values(world, "db", "disk_pct", fixed_from, world.now)) < 60.0
+    assert world.is_resolved() is True
+
+
+def test_disk_full_wrong_fixes_do_not_resolve() -> None:
+    probe, _ = _world(DISK)
+    [cache_deploy] = probe.deploys(service="cache", limit=50)
+    wrong = [
+        _action(ActionName.ROLLBACK_DEPLOY, deploy_id=cache_deploy.id),
+        _action(ActionName.RESTART_SERVICE, service="db"),
+        _action(ActionName.UPDATE_CONFIG, service="db", key="max_connections", value=400),
+        _action(ActionName.FREE_DISK, service="api"),
+    ]
+    for fix in wrong:
+        world, _ = _world(DISK)
+        world._apply_action(fix)
+        world.advance(10)
+        assert world.is_resolved() is False, fix

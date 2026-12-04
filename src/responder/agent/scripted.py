@@ -7,7 +7,9 @@ request is answered from what the conversation already holds:
 2. Narrow: the newest of those deploys, and the service's logs over the same window: ERROR lines
    for an error_rate alert, WARN and above otherwise.
 3. Stop investigating.
-4. Diagnose from the newest deploy:
+4. Diagnose. First from what the logs say outright:
+   - "No space left on device": `disk_full` in the service that logged it, free its disk.
+   Then from the newest deploy:
    - it dropped an index (a removed `index.<table>.<column>` key): `missing_index`, recreate it;
    - it changed other config: `bad_config_deploy`, roll it back;
    - it changed no config, the alert is on memory_pct and memory kept rising: `memory_leak`,
@@ -39,6 +41,7 @@ from responder.types import (
     Diagnosis,
     Evidence,
     FaultType,
+    LogLine,
     LogResult,
     MetricSeries,
     ProposedAction,
@@ -136,25 +139,38 @@ def _read(request: LLMRequest) -> _Seen:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Cause:
+    category: FaultType
+    service: str  # the culprit
+    summary: str
+    fix: ProposedAction | None
+    confidence: float = 0.8
+    line: LogLine | None = None  # the log line that shows the cause, if one does
+
+
 def _diagnose(seen: _Seen) -> Diagnosis:
     alert = seen.alert
     detail = seen.result("get_deploy", DeployDetail)
     metrics = seen.result("get_metrics", MetricSeries)
     logs = seen.result("search_logs", LogResult)
+    lines = logs[1].lines if logs is not None else []
+    cause = _cause(alert, detail[1] if detail else None, metrics[1] if metrics else None, lines)
     evidence = [*_deploy_evidence(detail), *_metric_evidence(alert, metrics)]
-    if logs is not None and logs[1].lines:
-        line = logs[1].lines[-1]
+    cited = cause.line if cause is not None and cause.line is not None else None
+    if cited is None and lines:
+        cited = lines[-1]
+    if logs is not None and cited is not None:
         evidence.append(
             Evidence(
                 tool_call_id=logs[0],
-                ref=line.id,
-                claim=f"{line.level} at minute {line.ts}: {line.message[:150]}",
+                ref=cited.id,
+                claim=f"{cited.level} at minute {cited.ts}: {cited.message[:150]}",
             )
         )
     if not evidence:
         raise LLMError("scripted model: no tool result to cite")
-    cause = _cause(alert, detail[1] if detail else None, metrics[1] if metrics else None)
-    if cause is None or detail is None:  # every cause comes from the deploy detail
+    if cause is None:
         return Diagnosis(
             category=FaultType.UNKNOWN,
             culprit_service=alert.service,
@@ -163,20 +179,50 @@ def _diagnose(seen: _Seen) -> Diagnosis:
             confidence=0.3,
             proposed_fix=None,
         )
-    category, summary, fix = cause
     return Diagnosis(
-        category=category,
-        culprit_service=detail[1].deploy.service,
-        summary=summary[:400],
+        category=cause.category,
+        culprit_service=cause.service,
+        summary=cause.summary[:400],
         evidence=evidence,
-        confidence=0.8 if category is not FaultType.MEMORY_LEAK else 0.7,
-        proposed_fix=fix,
+        confidence=cause.confidence,
+        proposed_fix=cause.fix,
     )
 
 
 def _cause(
+    alert: Alert,
+    detail: DeployDetail | None,
+    metrics: MetricSeries | None,
+    lines: list[LogLine],
+) -> _Cause | None:
+    return _cause_in_logs(alert, lines) or _cause_in_deploy(alert, detail, metrics)
+
+
+def _cause_in_logs(alert: Alert, lines: list[LogLine]) -> _Cause | None:
+    """A cause the logs state outright, whatever the deploys show."""
+    full = _last_with(lines, "No space left on device")
+    if full is not None:
+        summary = (
+            f"{full.service} has run out of disk space: at minute {full.ts} it logged "
+            f"'{full.message[:120]}', and {alert.service} {alert.metric} rose above "
+            f"{alert.threshold:g}. Writes fail until space is freed."
+        )
+        fix = ProposedAction(
+            action=ActionName.FREE_DISK,
+            params={"service": full.service},
+            rationale=f"Free disk space on {full.service} so writes succeed again.",
+        )
+        return _Cause(FaultType.DISK_FULL, full.service, summary, fix, line=full)
+    return None
+
+
+def _last_with(lines: list[LogLine], text: str) -> LogLine | None:
+    return next((line for line in reversed(lines) if text in line.message), None)
+
+
+def _cause_in_deploy(
     alert: Alert, detail: DeployDetail | None, metrics: MetricSeries | None
-) -> tuple[FaultType, str, ProposedAction] | None:
+) -> _Cause | None:
     if detail is None:
         return None
     deploy, diff = detail.deploy, detail.config_diff
@@ -198,7 +244,7 @@ def _cause(
             params={"table": table, "column": column},
             rationale=f"Recreate the index on {table}.{column} that {deploy.id} dropped.",
         )
-        return FaultType.MISSING_INDEX, summary, fix
+        return _Cause(FaultType.MISSING_INDEX, deploy.service, summary, fix)
     if diff:
         change = diff[0]
         summary = (
@@ -209,7 +255,7 @@ def _cause(
         fix = rollback.model_copy(
             update={"rationale": f"Undo the config change made by {deploy.id}."}
         )
-        return FaultType.BAD_CONFIG_DEPLOY, summary, fix
+        return _Cause(FaultType.BAD_CONFIG_DEPLOY, deploy.service, summary, fix)
     points = metrics.points if metrics is not None else []
     if alert.metric == "memory_pct" and len(points) > 1 and points[-1].v - points[0].v >= RISING_BY:
         summary = (
@@ -221,7 +267,7 @@ def _cause(
         fix = rollback.model_copy(
             update={"rationale": f"Roll back {deploy.id}, whose new version leaks memory."}
         )
-        return FaultType.MEMORY_LEAK, summary, fix
+        return _Cause(FaultType.MEMORY_LEAK, deploy.service, summary, fix, confidence=0.7)
     return None
 
 

@@ -18,6 +18,7 @@ from responder.sim.distractors import (
 )
 from responder.sim.faults.bad_config_deploy import BadConfigDeploy
 from responder.sim.faults.base import Fault
+from responder.sim.faults.disk_full import DiskFull
 from responder.sim.faults.memory_leak import MemoryLeak
 from responder.sim.faults.missing_index import MissingIndex
 from responder.sim.rng import derive_rng
@@ -41,6 +42,7 @@ _FAULTS: Final[Mapping[FaultName, FaultFactory]] = {
     FaultName.BAD_CONFIG_DEPLOY: BadConfigDeploy,
     FaultName.MEMORY_LEAK: MemoryLeak,
     FaultName.MISSING_INDEX: MissingIndex,
+    FaultName.DISK_FULL: DiskFull,
 }
 
 # Red herrings that mimic one fault's symptoms, added to the common ones at `medium` and above.
@@ -174,6 +176,8 @@ def _distractors(seed: int, difficulty: Difficulty, fault: FaultName) -> list[Di
     if difficulty == "easy":
         return []
     common: list[Distractor] = [DiskUsageWarning(seed), CacheRetries(seed)]
+    if fault is FaultName.DISK_FULL:  # a flat "disk at 70%" would contradict the real signal
+        common = [CacheRetries(seed)]
     lookalike = _LOOKALIKES.get(fault)
     return common if lookalike is None else [*common, lookalike(seed)]
 

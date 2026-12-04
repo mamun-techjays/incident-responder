@@ -1,4 +1,4 @@
-# Golden set: 13 fixed incidents, each with its expected answer written down by hand.
+# Golden set: 14 fixed incidents, each with its expected answer written down by hand.
 #
 #   uv run responder golden --model primary    # a real model (about $0.01-0.04 per case)
 #   RESPONDER_LLM=fake uv run responder golden  # the offline scripted model, free
@@ -152,3 +152,18 @@ cases:
       - {action: create_index, params: {table: orders, column: customer_id}}
       - {action: rollback_deploy, params: {deploy_id: d-22ee6a}}
     note: Same decoys as seed 21, including the old slow queries on reports.
+
+  # The incidents added for the demo: one medium case each, seed 21.
+
+  # disk_full: old files fill the db data disk; no deploy is involved.
+  - seed: 21
+    fault: disk_full
+    difficulty: medium
+    category: disk_full
+    culprit_service: db
+    fixes:
+      - {action: free_disk, params: {service: db}}
+    note: >-
+      db disk climbs from 50% to 100% over about 90 minutes, with rising "disk usage at N%" WARNs,
+      then "No space left on device" errors from minute 270. The newest deploy (queue d-3bc504,
+      minute 161) is innocent, and no rollback or restart frees space.

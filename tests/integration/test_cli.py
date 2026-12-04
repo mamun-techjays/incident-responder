@@ -86,6 +86,23 @@ def test_run_prints_a_cited_diagnosis_and_writes_a_trace(tmp_path: Path) -> None
     assert read_trace(traces[0])[-1].type == "run_end"
 
 
+# Each incident added for the demo, run offline: (fault, the diagnosis line, the proposed fix).
+NEW_INCIDENTS = [
+    ("disk_full", "disk_full in db", 'free_disk {"service": "db"}'),
+]
+
+
+@pytest.mark.parametrize(("fault", "diagnosis", "fix"), NEW_INCIDENTS)
+def test_run_diagnoses_each_new_incident_offline(
+    tmp_path: Path, fault: str, diagnosis: str, fix: str
+) -> None:
+    result = _invoke(tmp_path, "run", "--seed", "21", "--fault", fault, "--difficulty", "medium")
+
+    assert result.exit_code == 0, result.output
+    assert f"Diagnosis: {diagnosis}" in result.output
+    assert fix in result.output
+
+
 def test_run_reads_settings_from_the_env_file(tmp_path: Path) -> None:
     elsewhere = tmp_path / "from-env-file"
 
