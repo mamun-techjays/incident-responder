@@ -66,7 +66,7 @@ def _investigated(
 def _diagnosis_json(*evidence: tuple[str, str], category: str = "bad_config_deploy") -> str:
     fix = (
         None
-        if category == "unknown"
+        if category in ("unknown", "external_outage")
         else {"action": "rollback_deploy", "params": {"deploy_id": "x"}, "rationale": "undo it"}
     )
     return json.dumps(
@@ -231,6 +231,19 @@ def test_an_unknown_category_keeps_the_diagnosis_and_stops() -> None:
 
     assert state.diagnosis is not None and state.diagnosis.category is FaultType.UNKNOWN
     assert state.stop is not None and state.stop.reason == "unknown_cause"
+
+
+def test_an_external_cause_keeps_the_diagnosis_and_stops_with_external_cause() -> None:
+    outside = reply(_diagnosis_json(("tc_1", CULPRIT), category="external_outage"))
+    deps, state = _investigated([outside])
+
+    state = apply_update(state, diagnose(state, deps))
+
+    assert state.diagnosis is not None
+    assert state.diagnosis.category is FaultType.EXTERNAL_OUTAGE
+    assert state.diagnosis.proposed_fix is None
+    assert state.stop is not None and state.stop.reason == "external_cause"
+    assert state.stop.detail == state.diagnosis.summary
 
 
 def test_diagnose_without_llm_headroom_is_a_budget_stop() -> None:

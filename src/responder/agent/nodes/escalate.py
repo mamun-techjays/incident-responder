@@ -20,6 +20,7 @@ _HEADLINES: Final[dict[EscalationReason, str]] = {
     "unverified": "The fix is not verified:",
     "unknown_cause": "No cause could be established:",
     "guardrail": "The diagnosis failed the evidence check:",
+    "external_cause": "The cause is outside our system:",
 }
 
 

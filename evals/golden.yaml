@@ -1,12 +1,13 @@
-# Golden set: 15 fixed incidents, each with its expected answer written down by hand.
+# Golden set: 16 fixed incidents, each with its expected answer written down by hand.
 #
 #   uv run responder golden --model primary    # a real model (about $0.01-0.04 per case)
 #   RESPONDER_LLM=fake uv run responder golden  # the offline scripted model, free
 #
 # A case passes when the agent's diagnosis has the expected category and culprit service and
-# proposes one of the listed fixes, with evidence that cites real tool output. The command exits 1
-# if any case fails. tests/integration/test_golden.py checks these answers still match the
-# simulator, so a simulator change cannot quietly change what "right" means.
+# proposes one of the listed fixes (or, when `fixes` is empty, proposes none), with evidence that
+# cites real tool output. The command exits 1 if any case fails. tests/integration/test_golden.py
+# checks these answers still match the simulator, so a simulator change cannot quietly change what
+# "right" means.
 #
 # Seeds 21 and 22 were never used while writing or tuning the prompt (tuning used seeds 1, 2, 3
 # and 7; the held-out runs used 11-13). memory_leak-medium-s3 is a tuning seed, kept here as the
@@ -180,3 +181,15 @@ cases:
       queue cert_days_left counts down to 0 at minute 263, then every handshake fails with
       "certificate has expired". The queue's own deploy (d-3bc504, minute 161) is the obvious
       suspect and is innocent. Decoys: db disk at 70%, cache retry WARNs.
+
+  # external_outage: payments-gateway, outside the system, answers 503; nothing here changed.
+  - seed: 21
+    fault: external_outage
+    difficulty: medium
+    category: external_outage
+    culprit_service: payments-gateway
+    fixes: []  # nothing in the system to fix: the right answer escalates with no fix
+    note: >-
+      From minute 242 api logs "payments-gateway returned 503 Service Unavailable"; no deploy or
+      config change explains it. Restarting api or rolling back the newest deploy (queue d-3bc504)
+      would be a guess. Decoys: db disk at 70%, cache retry WARNs.

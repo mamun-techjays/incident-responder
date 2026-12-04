@@ -14,6 +14,7 @@ from pydantic import JsonValue
 from responder.agent.deps import make_deps
 from responder.agent.evidence import evidence_problems
 from responder.agent.graph import run_agent
+from responder.agent.scripted import scripted_llm
 from responder.agent.state import AgentState
 from responder.config import BudgetConfig
 from responder.llm.client import LLMRequest, LLMResponse, ToolCall, make_tool_call
@@ -213,6 +214,21 @@ def test_unknown_cause_escalates_with_its_evidence() -> None:
 
     assert final.escalation is not None and final.escalation.reason == "unknown_cause"
     assert final.diagnosis is not None
+    assert final.escalation.evidence == final.diagnosis.evidence
+
+
+def test_external_outage_escalates_with_the_outside_cause() -> None:
+    world, scenario = generate(21, FaultName.EXTERNAL_OUTAGE, "medium")
+
+    final = run_agent(scenario.alert, make_deps(scripted_llm(), WorldView(world), BUDGET))
+
+    assert final.outcome is Outcome.ESCALATED
+    assert final.escalation is not None and final.escalation.reason == "external_cause"
+    assert final.escalation.summary.startswith("The cause is outside our system:")
+    assert final.diagnosis is not None
+    assert final.diagnosis.category is FaultType.EXTERNAL_OUTAGE
+    assert final.diagnosis.culprit_service == "payments-gateway"
+    assert final.diagnosis.proposed_fix is None
     assert final.escalation.evidence == final.diagnosis.evidence
 
 

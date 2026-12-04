@@ -1,13 +1,14 @@
 """Golden set: fixed incidents with the expected answer written down, and a pass/fail runner.
 
-`evals/golden.yaml` lists 10 to 15 cases. Each names a scenario (seed, fault, difficulty) and its
+`evals/golden.yaml` lists at least 10 cases. Each names a scenario (seed, fault, difficulty) and its
 expected answer: the root-cause category, the culprit service and the fixes that count as right.
 The answers are written out by hand rather than read from the simulator at run time, so the file
 states what "right" means and a reviewer can read it. `tests/integration/test_golden.py` checks
 that the answers still match the simulator.
 
 A case passes when the run ends with a diagnosis (its evidence already checked by the agent) whose
-category and culprit service match and whose proposed fix is one of the accepted fixes. Anything
+category and culprit service match and whose proposed fix is one of the accepted fixes. A case with
+no accepted fixes (the cause is outside the system) passes only when no fix is proposed. Anything
 else fails, with the reasons. `responder golden` runs the set and exits 1 if any case fails.
 
 This is a small fixed regression set. The M3 eval (T3.1 to T3.3) generates larger suites with
@@ -53,7 +54,8 @@ class GoldenCase(_Golden):
     difficulty: Difficulty
     category: FaultType  # the expected root cause
     culprit_service: str
-    fixes: list[ExpectedFix] = Field(min_length=1)  # any of these counts as right
+    # Any of these counts as right. Empty: the cause is outside the system, so no fix is right.
+    fixes: list[ExpectedFix] = Field(default_factory=list)
     note: str = Field(min_length=1)  # what makes the case easy or hard
 
     @property
@@ -106,7 +108,13 @@ def score(case: GoldenCase, result: RunResult) -> list[str]:
             f"culprit service: expected {case.culprit_service}, got {diagnosis.culprit_service}"
         )
     fix = diagnosis.proposed_fix
-    if fix is None:
+    if not case.fixes:
+        if fix is not None:
+            problems.append(
+                "fix: expected none (the cause is outside the system), "
+                f"got {_describe(fix.action, fix.params)}"
+            )
+    elif fix is None:
         problems.append("fix: none proposed")
     elif not any(expected.matches(fix) for expected in case.fixes):
         accepted = "; ".join(_describe(e.action, e.params) for e in case.fixes)

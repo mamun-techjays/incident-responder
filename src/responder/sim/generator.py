@@ -2,7 +2,8 @@
 
 `fault` names the incident to inject (`FaultName`). A `FaultType` with the same value is accepted
 too, so older callers keep working. Supported: the faults in `SUPPORTED_FAULTS`, at `easy` and
-`medium`, kind `standard`. Anything else raises `SimError` rather than a half-built scenario.
+`medium`. A scenario is kind `standard`, or `unfixable` when nothing in the system can fix it (an
+outside outage). Anything else raises `SimError` rather than a half-built scenario.
 """
 
 from collections.abc import Callable, Mapping
@@ -20,6 +21,7 @@ from responder.sim.faults.bad_config_deploy import BadConfigDeploy
 from responder.sim.faults.base import Fault
 from responder.sim.faults.disk_full import DiskFull
 from responder.sim.faults.expired_cert import ExpiredCert
+from responder.sim.faults.external_outage import ExternalOutage
 from responder.sim.faults.memory_leak import MemoryLeak
 from responder.sim.faults.missing_index import MissingIndex
 from responder.sim.rng import derive_rng
@@ -45,6 +47,7 @@ _FAULTS: Final[Mapping[FaultName, FaultFactory]] = {
     FaultName.MISSING_INDEX: MissingIndex,
     FaultName.DISK_FULL: DiskFull,
     FaultName.EXPIRED_CERT: ExpiredCert,
+    FaultName.EXTERNAL_OUTAGE: ExternalOutage,
 }
 
 # Red herrings that mimic one fault's symptoms, added to the common ones at `medium` and above.
@@ -134,6 +137,7 @@ def generate(
         jitter=_JITTER[level],
     )
     observed = world.metric(rule.service, rule.metric, rule.fires_at, rule.fires_at).points[0].v
+    truth = injected.ground_truth()
     alert = Alert(
         id=f"a-{derive_rng(seed, 'alert').getrandbits(24):06x}",
         fired_at=rule.fires_at,
@@ -151,9 +155,9 @@ def generate(
         fault=name,
         fault_type=injected.fault_type,
         difficulty=level,
-        kind="standard",
+        kind="standard" if truth.primary_fix is not None else "unfixable",
         alert=alert,
-        ground_truth=injected.ground_truth(),
+        ground_truth=truth,
         red_herrings=[d.description for d in distractors],
     )
     return world, scenario

@@ -3,7 +3,9 @@
 The evidence is checked mechanically against the run's tool records (`agent/evidence.py`). If a
 citation is not real, the model gets the problems and one retry. A second failure stops the run
 with reason "guardrail", and no diagnosis is kept. A reply that never matches the schema stops it
-with "unknown_cause", and so does a valid diagnosis whose category is "unknown".
+with "unknown_cause", and so does a valid diagnosis whose category is "unknown". A valid diagnosis
+whose cause is outside this system ("external_outage") stops it with "external_cause": there is
+nothing here to fix, so a human must contact whoever runs that dependency. Both keep the diagnosis.
 """
 
 from typing import Final
@@ -31,12 +33,18 @@ def diagnose(state: AgentState, deps: AgentDeps) -> AgentUpdate:
         history.append(Message(role="assistant", content=answer.model_dump_json()))
         problems = evidence_problems(answer, state.tool_records)
         if not problems:
-            stop = None
-            if answer.category is FaultType.UNKNOWN:
-                stop = Stop(reason="unknown_cause", detail=answer.summary)
-            return _update(history, deps, stop=stop, diagnosis=answer)
+            return _update(history, deps, stop=_stop_for(answer), diagnosis=answer)
     detail = "evidence still not in the tool records after a retry: " + "; ".join(problems)
     return _update(history, deps, stop=Stop(reason="guardrail", detail=detail))
+
+
+def _stop_for(answer: Diagnosis) -> Stop | None:
+    """Why a checked diagnosis ends the run before a fix, or None when a fix comes next."""
+    if answer.category is FaultType.UNKNOWN:
+        return Stop(reason="unknown_cause", detail=answer.summary)
+    if answer.category is FaultType.EXTERNAL_OUTAGE:
+        return Stop(reason="external_cause", detail=answer.summary)
+    return None
 
 
 def _ask(history: list[Message], deps: AgentDeps) -> Diagnosis | Stop:

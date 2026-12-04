@@ -1,4 +1,4 @@
-"""Prompts v2 (SPEC §6): required content, and no hint of any scenario's answer."""
+"""Prompts v3 (SPEC §6): required content, and no hint of any scenario's answer."""
 
 import re
 
@@ -23,7 +23,7 @@ ALL_PROMPTS = [SYSTEM, DIAGNOSE_PROMPT, evidence_repair_prompt(["evidence 1: exa
 
 
 def test_version_is_set() -> None:
-    assert PROMPT_VERSION == "v2"
+    assert PROMPT_VERSION == "v3"
 
 
 @pytest.mark.parametrize(
@@ -35,6 +35,10 @@ def test_version_is_set() -> None:
         "unknown",  # escalate when unsure
         "resolved",  # never claim success before verification
         "12 tool calls",  # the budget is stated
+        "external_outage",  # name an outside cause instead of guessing a fix
+        "propose no fix",
+        "follow errors to the service that causes them",  # the alert is not always the cause
+        "create the index again",  # the one exception to preferring a rollback
     ],
 )
 def test_system_prompt_covers_the_spec(required: str) -> None:
@@ -58,6 +62,7 @@ def test_diagnose_prompt_defines_every_category_by_what_is_broken() -> None:
 def test_prompts_carry_no_scenario_answer(prompt: str) -> None:
     lowered = prompt.lower()
     leaks = ("pool", "max_connections", "orders", "customer_id", "index.", "heap", "gc pause")
+    leaks += ("payments", "503", "timeout_ms", "maxmemory", "no space left", "too many clients")
     for leak in (*leaks, "canary", "seed", "ground truth", "red herring"):
         assert leak not in lowered
     assert re.search(r"\bd-[0-9a-f]{6}\b", prompt) is None  # no real deploy id

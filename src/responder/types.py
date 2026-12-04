@@ -1,7 +1,7 @@
 """Shared Pydantic types (SPEC §2). Every model is frozen and forbids unknown fields."""
 
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
@@ -47,6 +47,7 @@ class FaultType(StrEnum):
     EXPIRED_CERT = "expired_cert"
     DISK_FULL = "disk_full"
     DOWNSTREAM_TIMEOUT = "downstream_timeout"
+    EXTERNAL_OUTAGE = "external_outage"  # the cause is outside this system: nothing here to fix
     UNKNOWN = "unknown"  # the agent may answer this; never a ground truth for fixable cases
 
 
@@ -89,6 +90,10 @@ class Evidence(_Frozen):
     claim: str = Field(min_length=1)  # what this evidence shows, one sentence
 
 
+# Categories whose diagnosis proposes no fix: no cause was found, or it is outside this system.
+_NO_FIX_CATEGORIES: Final = frozenset({FaultType.UNKNOWN, FaultType.EXTERNAL_OUTAGE})
+
+
 class Diagnosis(_Frozen):
     category: FaultType
     culprit_service: str
@@ -99,8 +104,10 @@ class Diagnosis(_Frozen):
 
     @model_validator(mode="after")
     def _fix_required_unless_unknown(self) -> Self:
-        if self.proposed_fix is None and self.category is not FaultType.UNKNOWN:
-            raise ValueError("proposed_fix may be None only when category is 'unknown'")
+        if self.proposed_fix is None and self.category not in _NO_FIX_CATEGORIES:
+            raise ValueError(
+                "proposed_fix may be None only when category is 'unknown' or 'external_outage'"
+            )
         return self
 
 
@@ -112,7 +119,9 @@ class VerifyResult(_Frozen):
     window_minutes: int = Field(ge=1)
 
 
-EscalationReason = Literal["budget", "denied", "unverified", "unknown_cause", "guardrail"]
+EscalationReason = Literal[
+    "budget", "denied", "unverified", "unknown_cause", "guardrail", "external_cause"
+]
 
 
 class EscalationReport(_Frozen):

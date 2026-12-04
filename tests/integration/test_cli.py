@@ -104,6 +104,16 @@ def test_run_diagnoses_each_new_incident_offline(
     assert fix in result.output
 
 
+def test_run_reports_an_outside_cause_with_no_fix(tmp_path: Path) -> None:
+    result = _invoke(tmp_path, "run", "--seed", "21", "--fault", "external_outage")
+
+    assert result.exit_code == 0, result.output
+    assert "Diagnosis: external_outage in payments-gateway" in result.output
+    assert "Proposed fix" not in result.output
+    assert "Outcome: escalated (external cause)." in result.output
+    assert "Nothing in this system to fix; contact the provider." in result.output
+
+
 def test_run_reads_settings_from_the_env_file(tmp_path: Path) -> None:
     elsewhere = tmp_path / "from-env-file"
 

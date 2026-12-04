@@ -1,7 +1,7 @@
 """Core shared types (T1.1, SPEC §2): frozen, extra="forbid", JSON round-trip, invariants."""
 
 import inspect
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -181,12 +181,17 @@ def test_diagnosis_rejects_summary_over_400_chars() -> None:
         _diagnosis(summary="x" * 401)
 
 
-def test_diagnosis_without_fix_must_be_unknown() -> None:
+def test_diagnosis_without_fix_must_be_unknown_or_an_outside_cause() -> None:
     with pytest.raises(ValidationError):
         _diagnosis(proposed_fix=None)
 
     unknown = _diagnosis(category=t.FaultType.UNKNOWN, proposed_fix=None)
     assert unknown.proposed_fix is None
+    outside = _diagnosis(
+        category=t.FaultType.EXTERNAL_OUTAGE, culprit_service="payments-gateway", proposed_fix=None
+    )
+    assert outside.proposed_fix is None
+    assert "external_cause" in get_args(t.EscalationReason)
 
 
 def test_ground_truth_with_a_fix_cannot_be_unknown() -> None:

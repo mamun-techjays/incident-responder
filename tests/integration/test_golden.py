@@ -24,7 +24,7 @@ from responder.incident import ModelInfo, run_incident
 from responder.llm.client import LLMClient
 from responder.llm.fake import FakeLLM
 from responder.sim.generator import SUPPORTED_FAULTS, generate
-from responder.types import ActionName, FaultType, ProposedAction, RunResult
+from responder.types import ActionName, FaultName, FaultType, ProposedAction, RunResult
 
 pytestmark = pytest.mark.integration
 
@@ -79,6 +79,33 @@ def test_the_scripted_model_passes_every_case(tmp_path: Path) -> None:
     assert not failed
     assert len(results) == len(GOLDEN.cases)
     assert len(list(tmp_path.glob("*.jsonl"))) == len(GOLDEN.cases)  # one trace per case
+
+
+def test_an_outside_cause_passes_only_with_no_fix(tmp_path: Path) -> None:
+    case = GoldenCase(
+        seed=21,
+        fault=FaultName.EXTERNAL_OUTAGE,
+        difficulty="medium",
+        category=FaultType.EXTERNAL_OUTAGE,
+        culprit_service="payments-gateway",
+        fixes=[],
+        note="Nothing in the system to fix.",
+    )
+    right = _scripted_result(case, tmp_path)
+    assert right.diagnosis is not None and right.diagnosis.proposed_fix is None
+
+    assert score(case, right) == []
+    restart = ProposedAction(
+        action=ActionName.RESTART_SERVICE, params={"service": "api"}, rationale="try it"
+    )
+    guessed = right.diagnosis.model_copy(
+        update={"category": FaultType.BAD_CONFIG_DEPLOY, "proposed_fix": restart}
+    )
+    wrong = right.model_copy(update={"diagnosis": guessed})
+    assert score(case, wrong) == [
+        "category: expected external_outage, got bad_config_deploy",
+        "fix: expected none (the cause is outside the system), got restart_service service=api",
+    ]
 
 
 def test_a_right_answer_passes(tmp_path: Path) -> None:

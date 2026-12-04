@@ -681,6 +681,11 @@ def _outcome_view(
             "Escalated (unverified): the diagnosis is ready and the fix was not applied. "
             "A human must review it and act."
         )
+    elif escalation.reason == "external_cause":
+        headline = (
+            "Escalated (external cause): the cause is outside our system. "
+            "Nothing here to fix; contact the provider."
+        )
     else:
         headline = f"Escalated ({escalation.reason})"
     return OutcomeView(

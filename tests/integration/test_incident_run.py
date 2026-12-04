@@ -130,8 +130,10 @@ def test_scripted_model_diagnoses_from_tool_results_alone(
     assert diagnosis.category is scenario.ground_truth.fault_type
     assert diagnosis.culprit_service == scenario.ground_truth.culprit_service
     fix, truth = diagnosis.proposed_fix, scenario.ground_truth.primary_fix
-    assert fix is not None and truth is not None
-    assert (fix.action, fix.params) == (truth.action, truth.params)
+    if truth is None:  # the cause is outside the system: no fix is the right answer
+        assert fix is None
+    else:
+        assert fix is not None and (fix.action, fix.params) == (truth.action, truth.params)
     assert evidence_problems(diagnosis, run.state.tool_records) == []
 
 

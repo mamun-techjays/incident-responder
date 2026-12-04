@@ -342,4 +342,9 @@ def _outcome_line(result: RunResult) -> str:
             "Outcome: escalated (unverified). Diagnosis ready, fix not applied: "
             "a human must review it and act."
         )
+    if escalation.reason == "external_cause":
+        return (
+            f"Outcome: escalated (external cause). {printable(escalation.summary)} "
+            "Nothing in this system to fix; contact the provider."
+        )
     return f"Outcome: escalated ({escalation.reason}). {printable(escalation.summary)}"

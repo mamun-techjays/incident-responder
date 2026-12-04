@@ -9,7 +9,9 @@ request is answered from what the conversation already holds:
 3. Stop investigating.
 4. Diagnose. First from what the logs say outright:
    - "No space left on device": `disk_full` in the service that logged it, free its disk;
-   - "certificate has expired" in the alerting service's own logs: `expired_cert` there, renew it.
+   - "certificate has expired" in the alerting service's own logs: `expired_cert` there, renew it;
+   - "<name> returned 503" for a dependency outside the system's services: `external_outage`,
+     that dependency is the culprit, and there is no fix.
    Then from the newest deploy:
    - it dropped an index (a removed `index.<table>.<column>` key): `missing_index`, recreate it;
    - it changed other config: `bad_config_deploy`, roll it back;
@@ -31,6 +33,7 @@ from responder.harness.guardrails import unwrap_tool_result
 from responder.incident import ModelInfo
 from responder.llm.client import LLMRequest, LLMResponse, make_tool_call
 from responder.llm.fake import FakeLLM, reply
+from responder.sim.metrics import SERVICES
 from responder.sim.state import INDEX_PREFIX
 from responder.types import (
     ActionName,
@@ -55,6 +58,7 @@ _MAX_STEPS: Final = 50  # more than any budget allows; each step answers from th
 
 _ALERT: Final = re.compile(r"<alert>\n(.*?)\n</alert>", re.DOTALL)
 _NOW: Final = re.compile(r"It is now minute (\d+)\.")
+_UNAVAILABLE: Final = re.compile(r"\b(?P<name>[a-z][a-z0-9-]*) returned 503\b")
 
 
 def scripted_llm() -> FakeLLM:
@@ -218,7 +222,7 @@ def _cause_in_logs(alert: Alert, lines: list[LogLine]) -> _Cause | None:
     expired = _last_with(own, "certificate has expired")
     if expired is not None:
         summary = (
-            f"{alert.service}'s TLS certificate has expired: from minute {expired.ts} its logs say "
+            f"{alert.service}'s TLS certificate has expired: at minute {expired.ts} its logs say "
             f"'{expired.message[:120]}', and {alert.metric} rose above {alert.threshold:g}."
         )
         fix = ProposedAction(
@@ -227,6 +231,24 @@ def _cause_in_logs(alert: Alert, lines: list[LogLine]) -> _Cause | None:
             rationale=f"Renew the expired TLS certificate on {alert.service}.",
         )
         return _Cause(FaultType.EXPIRED_CERT, alert.service, summary, fix, line=expired)
+    outside = _outside_outage(lines)
+    if outside is not None:
+        dependency, line = outside
+        summary = (
+            f"{dependency}, a dependency outside this system, is failing on its side: at minute "
+            f"{line.ts} {line.service} logs '{line.message[:120]}'. Nothing in this system "
+            "changed to explain it."
+        )
+        return _Cause(FaultType.EXTERNAL_OUTAGE, dependency, summary, None, line=line)
+    return None
+
+
+def _outside_outage(lines: list[LogLine]) -> tuple[str, LogLine] | None:
+    """The newest ERROR line saying an outside dependency answered 503, with its name."""
+    for line in reversed(lines):
+        found = _UNAVAILABLE.search(line.message)
+        if line.level == "ERROR" and found is not None and found["name"] not in SERVICES:
+            return found["name"], line
     return None
 
 

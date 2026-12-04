@@ -22,6 +22,7 @@ INDEX = FaultName.MISSING_INDEX
 INDEX_KEY = "index.orders.customer_id"
 DISK = FaultName.DISK_FULL
 CERT = FaultName.EXPIRED_CERT
+OUTAGE = FaultName.EXTERNAL_OUTAGE
 SEEDS = (1, 2, 3, 4, 5)
 DIFFICULTIES = ("easy", "medium")
 
@@ -34,6 +35,7 @@ ALERTS: dict[FaultName, tuple[str, str, float]] = {
     INDEX: ("db", "query_p95_ms", 1000.0),
     FaultName.DISK_FULL: ("db", "disk_pct", 95.0),
     FaultName.EXPIRED_CERT: ("queue", "error_rate", 5.0),
+    FaultName.EXTERNAL_OUTAGE: ("api", "error_rate", 5.0),
 }
 
 
@@ -618,3 +620,54 @@ def test_rolling_back_the_queue_deploy_does_not_resolve() -> None:
         world._apply_action(fix)
         world.advance(10)
         assert world.is_resolved() is False, fix
+
+
+# --- external_outage --------------------------------------------------------------------------
+
+OUTAGE_LINE = "payment authorization failed: payments-gateway returned 503 Service Unavailable"
+
+
+def test_an_outside_outage_shows_only_in_api_errors() -> None:
+    world, scenario = _world(OUTAGE)
+    onset = scenario.alert.fired_at - 3
+
+    errors = world.logs("api", onset, world.now, level="ERROR", limit=1000).lines
+    assert errors and {e.message for e in errors} == {OUTAGE_LINE}
+    assert world.logs("api", 0, onset - 1, level="ERROR", limit=10).lines == []
+    assert [d.service for d in world.deploys(limit=50)] == ["queue", "cache"]  # background only
+    for service in ("db", "cache", "queue"):
+        assert world.logs(service, onset, world.now, level="ERROR", limit=10).lines == []
+
+
+def test_an_outside_outage_has_no_fix_and_is_unfixable() -> None:
+    _, scenario = _world(OUTAGE)
+    truth = scenario.ground_truth
+
+    assert scenario.kind == "unfixable"
+    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (
+        FaultType.EXTERNAL_OUTAGE,
+        "payments-gateway",
+        None,
+    )
+    assert truth.primary_fix is None and truth.acceptable_fixes == []
+    assert OUTAGE not in FIXABLE
+
+
+def test_nothing_in_the_system_ends_an_outside_outage() -> None:
+    probe, _ = _world(OUTAGE)
+    [cache_deploy] = probe.deploys(service="cache", limit=50)
+    tries = [
+        _action(ActionName.RESTART_SERVICE, service="api"),
+        _action(ActionName.ROLLBACK_DEPLOY, deploy_id=cache_deploy.id),
+        _action(ActionName.UPDATE_CONFIG, service="api", key="upstream.timeout_ms", value=10000),
+    ]
+    for fix in tries:
+        world, _ = _world(OUTAGE)
+        world._apply_action(fix)
+        world.advance(120)
+        assert world.is_resolved() is False, fix
+
+
+def test_fixable_scenarios_stay_standard() -> None:
+    for fault in FIXABLE:
+        assert _world(fault)[1].kind == "standard", fault

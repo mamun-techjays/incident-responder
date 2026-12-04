@@ -31,6 +31,7 @@ from responder.types import (
     Diagnosis,
     EscalationReport,
     Evidence,
+    FaultName,
     FaultType,
     LogLine,
     LogResult,
@@ -386,6 +387,22 @@ def test_a_failed_tool_call_cannot_be_cited() -> None:
     assert view.diagnosis is not None
     [item] = view.diagnosis.evidence
     assert item.kind == "unresolved" and item.error is not None and "failed" in item.error
+
+
+def test_an_outside_cause_has_its_own_headline(tmp_path: Path) -> None:
+    world, scenario = generate(21, FaultName.EXTERNAL_OUTAGE, "medium")
+    sink = MemorySink()
+    run_incident(
+        world, scenario, scripted_llm(), SCRIPTED_MODEL, AGENT, trace_dir=tmp_path, sinks=[sink]
+    )
+
+    view = build_view(sink.events)
+
+    assert view.outcome is not None and view.outcome.reason == "external_cause"
+    assert view.outcome.headline == (
+        "Escalated (external cause): the cause is outside our system. "
+        "Nothing here to fix; contact the provider."
+    )
 
 
 def test_a_trace_without_run_end_is_incomplete(traced: Traced) -> None:
