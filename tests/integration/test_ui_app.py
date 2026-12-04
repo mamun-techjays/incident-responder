@@ -73,9 +73,15 @@ def test_the_app_starts_with_a_run_form_and_no_action_buttons(traces: Path) -> N
     assert not at.exception
     assert [button.key for button in at.button] == ["run", "open"]
     assert at.selectbox(key="model").options == ["fake"]
-    assert at.selectbox(key="fault").options == [fault.value for fault in SUPPORTED_FAULTS]
-    assert len(SUPPORTED_FAULTS) >= 4  # the demo incidents are offered, not just the first three
     assert at.button(key="open").disabled  # no traces yet
+
+
+def test_the_fault_picker_lists_every_supported_fault(traces: Path) -> None:
+    at = _app()
+
+    options = at.selectbox(key="fault").options
+    assert options == [fault.value for fault in SUPPORTED_FAULTS]
+    assert set(options) == {fault.value for fault in FaultName}  # all ten, none left out
 
 
 def test_a_run_shows_the_alert_steps_charts_and_diagnosis(traces: Path) -> None:

@@ -33,25 +33,25 @@ An agent loop lets the model choose each query from the last result, while code 
 | M3 | Evals: scenario suite, metrics, model swap, CI gate | Not started |
 
 What works today:
-- **Simulator:** a seeded world with four services (`api`, `db`, `cache`, `queue`) and three faults, at `easy` and `medium` difficulty, with red herrings at `medium`.
-- **Agent:** investigates with five read-only tools and produces a typed diagnosis whose evidence is checked against the tool results.
+- **Simulator:** a seeded world with four services (`api`, `db`, `cache`, `queue`) and ten incident types, at `easy` and `medium` difficulty, with red herrings at `medium` (see [Faults](#faults)). The fixes differ: roll back a deploy, create an index, free disk space, renew a certificate, restore a config value, or nothing, when the cause is outside the system.
+- **Agent:** investigates with five read-only tools and produces a typed diagnosis whose evidence is checked against the tool results. When the cause is outside the system (`external_outage`), it proposes no fix and the run escalates with the reason `external_cause`.
 - **Interfaces:** a CLI and a local Streamlit UI that run an incident live or replay a saved trace.
 - **Offline mode:** a scripted stand-in model (`RESPONDER_LLM=fake`) runs everything offline, with no API key and no cost.
-- **Golden set:** 13 fixed incidents with hand-written answers, and a runner that exits 1 if any answer is wrong (`responder golden`).
+- **Golden set:** 20 fixed incidents with hand-written answers, and a runner that exits 1 if any answer is wrong (`responder golden`).
 - **Framework comparison:** the same agent as a hand-written loop with no framework (`responder raw-loop`), with the decision and the trade-offs recorded in [`DECISIONS.md`](DECISIONS.md).
 
 Not yet:
 - **No fix is applied.** A run ends `ESCALATED` with the reason `unverified`: the diagnosis is ready, and a human must act on it. Applying fixes safely is M2.
-- **Real-model results so far are a smoke test, not an evaluation.** With `gemini-3.8-flash` at `medium`, prompt v2 found the right cause in 8 of 8 runs on the seeds it was tuned on and 9 of 9 on held-out seeds, with every citation valid, for about $0.01–0.04 per run (table: [`reports/week1/RUNS.md`](reports/week1/RUNS.md)). Measuring accuracy properly is M3. The golden set has so far been run only with the offline scripted model.
+- **Real-model results so far are a smoke test, not an evaluation.** With `gemini-3.8-flash` at `medium`, prompt v2 found the right cause in 8 of 8 runs on the seeds it was tuned on and 9 of 9 on held-out seeds, with every citation valid, for about $0.01–0.04 per run (table: [`reports/week1/RUNS.md`](reports/week1/RUNS.md)). Measuring accuracy properly is M3. The golden set has so far been run only with the offline scripted model, and prompt v3 (which adds the categories for the seven new incident types) has not yet been run on a real model.
 
 ## Week 1 evidence
 
 Verify it yourself. You need no API key; run `just setup` first.
 
 ```bash
-just ci                                                    # 675 offline tests: lint, strict types, unit, integration, property, security, UI
+just ci                                                    # 910 offline tests: lint, strict types, unit, integration, property, security, UI
 export RESPONDER_LLM=fake                                  # the scripted offline model: no key, no cost
-uv run responder golden                                    # the golden set: 13 incidents, exits 1 if any answer is wrong
+uv run responder golden                                    # the golden set: 20 incidents, exits 1 if any answer is wrong
 uv run responder run --seed 1 --fault missing_index        # one full run on the LangGraph agent
 uv run responder raw-loop --seed 1 --fault missing_index   # the same task as a raw loop, no framework
 RESPONDER_TRACE_DIR=reports/week1/sample-traces just ui    # replay real Gemini runs ("Replay a trace" in the sidebar)
@@ -304,13 +304,32 @@ How to read it:
 
 ### Faults
 
-| Fault | What goes wrong | Alert | Correct fix |
-| --- | --- | --- | --- |
-| `bad_config_deploy` | An api deploy cuts `db.pool.max_connections` from 100 to 5 | api `error_rate` > 5% | Roll back the deploy |
-| `memory_leak` | A new api version leaks memory steadily | api `memory_pct` > 90% | Roll back the deploy (a restart only buys time) |
-| `missing_index` | A db migration drops the index on `orders.customer_id` | db `query_p95_ms` > 1000 | `create_index(orders, customer_id)` |
+`--fault` picks one of ten incidents. The diagnosis must name its category and the culprit service; two incidents (`cache_too_small`, `cascading_failure`) are a `bad_config_deploy` in a service other than the one that alerts.
 
-Each fault has its own symptoms and trips only its own alert. At `medium`, red herrings such as disk warnings, cache retries, a high but flat cache memory and an old slow query compete for attention. Planned: `expired_cert`, `disk_full`, `downstream_timeout`, the `hard` difficulty, prompt-injection scenarios and unfixable incidents.
+| Fault | What goes wrong | Alert | Right fix (also accepted) | Easy to confuse with |
+| --- | --- | --- | --- | --- |
+| `bad_config_deploy` | An api deploy cuts `db.pool.max_connections` from 100 to 5 | api `error_rate` > 5% | Roll back the deploy (restore the value) | `connection_leak`, `downstream_timeout` |
+| `memory_leak` | A new api version leaks memory steadily | api `memory_pct` > 90% | Roll back the deploy (a restart, which only buys time) | `bad_config_deploy`: a deploy is to blame, but it changed no config |
+| `missing_index` | A db migration drops the index on `orders.customer_id` | db `query_p95_ms` > 1000 | `create_index(orders, customer_id)` (roll back the migration) | An old slow query on another table |
+| `disk_full` | Old files fill the db data disk until writes fail. No deploy is involved | db `disk_pct` > 95% | `free_disk(db)`, the only fix | The flat "disk usage at 70%" decoy: here usage climbs |
+| `expired_cert` | The queue's TLS certificate expires. No deploy is involved | queue `error_rate` > 5% | `renew_cert(queue)`, the only fix | The queue's own earlier deploy, which is innocent |
+| `external_outage` | `payments-gateway`, outside our system, answers 503 | api `error_rate` > 5% | None: escalate (`external_cause`) and contact the provider | `downstream_timeout` |
+| `downstream_timeout` | An api deploy cuts `upstream.timeout_ms` from 2000 to 200, below what the gateway needs | api `error_rate` > 5% | Roll back the deploy (restore 2000) | `external_outage`, `bad_config_deploy` |
+| `connection_leak` | A new api version never returns db connections; the pool fills up over about an hour | api `error_rate` > 5% | Roll back the deploy (a restart, which only buys time) | `bad_config_deploy` |
+| `cache_too_small` | A cache deploy cuts `maxmemory_mb` from 1024 to 64; the cache evicts almost everything and api slows down | api `p95_latency_ms` > 3000 | Roll back the cache deploy (restore 1024) | Nothing changed in api: follow its "cache miss" warnings to the cache |
+| `cascading_failure` | A db deploy cuts `max_connections` from 200 to 20; api cannot reach db and the queue consumer times out calling api | queue `error_rate` > 5% | Roll back the db deploy (restore 200) | `expired_cert`, which fires the same alert: here the cause is two services away |
+
+Each incident trips its own alert and no other. Twins share an alert on purpose. At `medium`, red herrings such as disk warnings, cache retries, a high but flat cache memory and an old slow query compete for attention. Planned: the `hard` difficulty and prompt-injection scenarios.
+
+### Twins: incidents that look alike
+
+Each pair fires the same alert, and one clue in the tool output tells them apart.
+
+| Pair | What they share | The clue |
+| --- | --- | --- |
+| `external_outage` vs `downstream_timeout` | api errors on calls to `payments-gateway` | `returned 503`: the provider is failing, so there is nothing to fix here. `timed out after 200 ms`, after a deploy cut `upstream.timeout_ms`: api gives up too soon, so roll the deploy back. |
+| `connection_leak` vs `bad_config_deploy` | api requests time out waiting for a db connection from a full pool | Did the pool size change? `bad_config_deploy`: the deploy's diff cuts it from 100 to 5. `connection_leak`: no config changed, and `connections_used` climbed for an hour. |
+| `downstream_timeout` vs `bad_config_deploy` | A deploy set a bad config value | A too-short timeout on calls to an outside dependency (`upstream.timeout_ms`) is `downstream_timeout`, whatever set it. Any other bad value is `bad_config_deploy`. |
 
 ## Safety design
 
