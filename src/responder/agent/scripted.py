@@ -6,8 +6,12 @@ request is answered from what the conversation already holds:
 1. Look: the alert metric over the last 30 minutes, and the alerting service's deploys and config.
 2. Narrow: the newest of those deploys, and the service's logs over the same window: ERROR lines
    for an error_rate alert, WARN and above otherwise.
-3. Stop investigating.
-4. Diagnose. First from what the logs say outright:
+3. Follow, when the rules below do not explain what it has: if those logs name another service it
+   has not looked at yet (the one named most often), list that service's deploys and read its WARN
+   and ERROR logs, then look at its newest deploy. At most two follows, so api -> db and
+   queue -> api -> db are both reachable. Diagnosis then reads the last service it followed to.
+4. Stop investigating.
+5. Diagnose. First from what the logs say outright:
    - "No space left on device": `disk_full` in the service that logged it, free its disk;
    - "certificate has expired" in the alerting service's own logs: `expired_cert` there, renew it;
    - "<name> returned 503" for a dependency outside the system's services: `external_outage`,
@@ -26,6 +30,7 @@ It is built for the supported faults and makes no claim beyond them.
 """
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Final
 
@@ -34,7 +39,7 @@ from pydantic import BaseModel, JsonValue, ValidationError
 from responder.errors import LLMError
 from responder.harness.guardrails import unwrap_tool_result
 from responder.incident import ModelInfo
-from responder.llm.client import LLMRequest, LLMResponse, make_tool_call
+from responder.llm.client import LLMRequest, LLMResponse, ToolCall, make_tool_call
 from responder.llm.fake import FakeLLM, reply
 from responder.sim.metrics import SERVICES
 from responder.sim.state import INDEX_PREFIX
@@ -58,10 +63,12 @@ SCRIPTED_MODEL: Final = ModelInfo(alias="fake", model="scripted-offline", reason
 LOOK_BACK_MIN: Final = 30
 RISING_BY: Final = 2.0  # how much a metric must gain over the look-back to count as climbing
 _MAX_STEPS: Final = 50  # more than any budget allows; each step answers from the request
+MAX_FOLLOWS: Final = 2  # services followed to beyond the alerting one
 
 _ALERT: Final = re.compile(r"<alert>\n(.*?)\n</alert>", re.DOTALL)
 _NOW: Final = re.compile(r"It is now minute (\d+)\.")
 _UNAVAILABLE: Final = re.compile(r"\b(?P<name>[a-z][a-z0-9-]*) returned 503\b")
+_NAMES: Final = {service: re.compile(rf"\b{re.escape(service)}\b") for service in SERVICES}
 
 
 def scripted_llm() -> FakeLLM:
@@ -69,24 +76,76 @@ def scripted_llm() -> FakeLLM:
 
 
 @dataclass(frozen=True, slots=True)
+class _Call:
+    """One tool call the model made and the result it got back."""
+
+    tool: str
+    args: dict[str, JsonValue]
+    ref: str  # the tool record id, which evidence cites
+    body: dict[str, JsonValue]
+
+    def parsed[M: BaseModel](self, model: type[M]) -> M | None:
+        try:
+            return model.model_validate(self.body)
+        except ValidationError:  # an error result: {"error": ...}
+            return None
+
+
+@dataclass(frozen=True, slots=True)
 class _Seen:
     alert: Alert
     now: int
-    results: dict[str, tuple[str, dict[str, JsonValue]]]  # tool name -> (call id, body), latest
+    calls: tuple[_Call, ...]  # in the order they were made
+    issued: int  # tool calls asked for so far, answered or not
 
     @property
     def start(self) -> int:
         return max(0, self.now - LOOK_BACK_MIN)
 
-    def result[M: BaseModel](self, tool: str, model: type[M]) -> tuple[str, M] | None:
-        """The latest successful result of `tool`, or None."""
-        found = self.results.get(tool)
-        if found is None:
-            return None
-        try:
-            return found[0], model.model_validate(found[1])
-        except ValidationError:  # an error result: {"error": ...}
-            return None
+    @property
+    def visited(self) -> list[str]:
+        """The services whose deploys were listed, in order: the alerting one, then follows."""
+        return [str(c.args.get("service")) for c in self.calls if c.tool == "list_deploys"]
+
+    @property
+    def current(self) -> str:
+        """The service under study: the last one followed to, else the alerting one."""
+        visited = self.visited
+        return visited[-1] if visited else self.alert.service
+
+    def made(self, tool: str) -> bool:
+        return any(call.tool == tool for call in self.calls)
+
+    def asked_for_deploy(self, deploy_id: str) -> bool:
+        return any(
+            c.tool == "get_deploy" and c.args.get("deploy_id") == deploy_id for c in self.calls
+        )
+
+    def result[M: BaseModel](
+        self, tool: str, model: type[M], service: str | None = None
+    ) -> tuple[str, M] | None:
+        """The latest successful result of `tool` (for `service`, if given), or None."""
+        for call in reversed(self.calls):
+            if call.tool != tool or (service is not None and call.args.get("service") != service):
+                continue
+            parsed = call.parsed(model)
+            if parsed is not None:
+                return call.ref, parsed
+        return None
+
+    def deploy_detail(self) -> tuple[str, DeployDetail] | None:
+        """The latest deploy read for the service under study, or None."""
+        for call in reversed(self.calls):
+            detail = call.parsed(DeployDetail) if call.tool == "get_deploy" else None
+            if detail is not None and detail.deploy.service == self.current:
+                return call.ref, detail
+        return None
+
+    def logs(self) -> tuple[str, LogResult] | None:
+        return self.result("search_logs", LogResult, service=self.current)
+
+    def call(self, offset: int, tool: str, args: dict[str, JsonValue]) -> ToolCall:
+        return make_tool_call(tool, args, f"fake_{self.issued + offset}")
 
 
 def _step(request: LLMRequest) -> LLMResponse:
@@ -94,10 +153,11 @@ def _step(request: LLMRequest) -> LLMResponse:
     if request.response_schema == Diagnosis.__name__:
         return reply(_diagnose(seen).model_dump_json())
     service = seen.alert.service
-    if "list_deploys" not in seen.results:
+    if not seen.made("list_deploys"):
         return reply(
             tool_calls=[
-                make_tool_call(
+                seen.call(
+                    1,
                     "get_metrics",
                     {
                         "service": service,
@@ -105,28 +165,70 @@ def _step(request: LLMRequest) -> LLMResponse:
                         "start_min": seen.start,
                         "end_min": seen.now,
                     },
-                    "fake_1",
                 ),
-                make_tool_call("list_deploys", {"service": service}, "fake_2"),
-                make_tool_call("read_config", {"service": service}, "fake_3"),
+                seen.call(2, "list_deploys", {"service": service}),
+                seen.call(3, "read_config", {"service": service}),
             ]
         )
-    if "search_logs" not in seen.results:
+    if not seen.made("search_logs"):
         calls = []
         deploys = seen.result("list_deploys", DeployList)
         if deploys is not None and deploys[1].deploys:
             newest = deploys[1].deploys[0].id
-            calls.append(make_tool_call("get_deploy", {"deploy_id": newest}, "fake_4"))
-        logs_args: dict[str, JsonValue] = {
-            "service": service,
-            "start_min": seen.start,
-            "end_min": seen.now,
-            "level": "ERROR" if seen.alert.metric == "error_rate" else "WARN",
-            "limit": 20,
-        }
-        calls.append(make_tool_call("search_logs", logs_args, "fake_5"))
+            calls.append(seen.call(1, "get_deploy", {"deploy_id": newest}))
+        level = "ERROR" if seen.alert.metric == "error_rate" else "WARN"
+        calls.append(seen.call(len(calls) + 1, "search_logs", _logs_args(seen, service, level)))
         return reply(tool_calls=calls)
-    return reply("I have the alert metric, the newest deploy and the error logs.")
+    calls = _next_calls(seen)
+    if calls:
+        return reply(tool_calls=calls)
+    return reply("I have the alert metric, the newest deploy and the logs that explain it.")
+
+
+def _logs_args(seen: _Seen, service: str, level: str) -> dict[str, JsonValue]:
+    return {
+        "service": service,
+        "start_min": seen.start,
+        "end_min": seen.now,
+        "level": level,
+        "limit": 20,
+    }
+
+
+def _next_calls(seen: _Seen) -> list[ToolCall]:
+    """What to look at after the first two steps, or nothing when it is time to diagnose."""
+    if _cause_seen(seen) is not None:
+        return []
+    deploys = seen.result("list_deploys", DeployList, service=seen.current)
+    if deploys is not None and deploys[1].deploys:
+        newest = deploys[1].deploys[0].id
+        if not seen.asked_for_deploy(newest):
+            return [seen.call(1, "get_deploy", {"deploy_id": newest})]
+    if len(seen.visited) > MAX_FOLLOWS:
+        return []
+    logs = seen.logs()
+    target = _named_service(logs[1].lines if logs else [], set(seen.visited))
+    if target is None:
+        return []
+    return [
+        seen.call(1, "list_deploys", {"service": target}),
+        seen.call(2, "search_logs", _logs_args(seen, target, "WARN")),
+    ]
+
+
+def _named_service(lines: list[LogLine], skip: set[str]) -> str | None:
+    """The service these lines name most often, other than their own and those in `skip`.
+
+    Ties go to the first in `SERVICES`.
+    """
+    counts: Counter[str] = Counter()
+    for line in lines:
+        for service, pattern in _NAMES.items():
+            if service != line.service and service not in skip and pattern.search(line.message):
+                counts[service] += 1
+    if not counts:
+        return None
+    return max(SERVICES, key=lambda service: (counts[service], -SERVICES.index(service)))
 
 
 def _read(request: LLMRequest) -> _Seen:
@@ -134,16 +236,23 @@ def _read(request: LLMRequest) -> _Seen:
     alert_match, now_match = _ALERT.search(first_user), _NOW.search(first_user)
     if alert_match is None or now_match is None:
         raise LLMError("scripted model: the conversation has no alert message")
-    results: dict[str, tuple[str, dict[str, JsonValue]]] = {}
+    asked: dict[str, ToolCall] = {}
+    calls: list[_Call] = []
     for message in request.messages:
-        if message.role == "tool" and message.name is not None:
-            unwrapped = unwrap_tool_result(message.content)
-            if unwrapped is not None:
-                results[message.name] = unwrapped
+        for tool_call in message.tool_calls:
+            asked[tool_call.id] = tool_call
+        if message.role != "tool" or message.tool_call_id not in asked:
+            continue
+        unwrapped = unwrap_tool_result(message.content)
+        if unwrapped is not None:
+            tool_call = asked[message.tool_call_id]
+            ref, body = unwrapped
+            calls.append(_Call(tool_call.name, tool_call.arguments or {}, ref, body))
     return _Seen(
         alert=Alert.model_validate_json(alert_match.group(1)),
         now=int(now_match.group(1)),
-        results=results,
+        calls=tuple(calls),
+        issued=len(asked),
     )
 
 
@@ -157,13 +266,25 @@ class _Cause:
     line: LogLine | None = None  # the log line that shows the cause, if one does
 
 
+def _cause_seen(seen: _Seen) -> _Cause | None:
+    detail = seen.deploy_detail()
+    metrics = seen.result("get_metrics", MetricSeries)
+    logs = seen.logs()
+    return _cause(
+        seen.alert,
+        detail[1] if detail else None,
+        metrics[1] if metrics else None,
+        logs[1].lines if logs else [],
+    )
+
+
 def _diagnose(seen: _Seen) -> Diagnosis:
     alert = seen.alert
-    detail = seen.result("get_deploy", DeployDetail)
+    detail = seen.deploy_detail()
     metrics = seen.result("get_metrics", MetricSeries)
-    logs = seen.result("search_logs", LogResult)
+    logs = seen.logs()
     lines = logs[1].lines if logs is not None else []
-    cause = _cause(alert, detail[1] if detail else None, metrics[1] if metrics else None, lines)
+    cause = _cause_seen(seen)
     evidence = [*_deploy_evidence(detail), *_metric_evidence(alert, metrics)]
     cited = cause.line if cause is not None and cause.line is not None else None
     if cited is None and lines:

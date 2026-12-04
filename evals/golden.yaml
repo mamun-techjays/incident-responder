@@ -1,4 +1,4 @@
-# Golden set: 18 fixed incidents, each with its expected answer written down by hand.
+# Golden set: 19 fixed incidents, each with its expected answer written down by hand.
 #
 #   uv run responder golden --model primary    # a real model (about $0.01-0.04 per case)
 #   RESPONDER_LLM=fake uv run responder golden  # the offline scripted model, free
@@ -222,3 +222,18 @@ cases:
       to 100/100 and requests time out for a connection from minute 252. The twin of
       bad_config_deploy, where a deploy cuts the pool size instead. Decoys: db disk at 70%, cache
       retry WARNs.
+
+  # cache_too_small: the alert is on api, the cause is a cache deploy. The agent must follow.
+  - seed: 21
+    fault: cache_too_small
+    difficulty: medium
+    category: bad_config_deploy
+    culprit_service: cache
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-52ec22}}
+      - {action: update_config, params: {service: cache, key: maxmemory_mb, value: 1024}}
+    note: >-
+      Deploy d-52ec22 ("release 2.4.2", minute 246) cuts cache maxmemory_mb from 1024 to 64; the
+      cache evicts nearly everything, api logs "cache miss rate" WARNs and its p95 passes 3000 ms.
+      api has no deploys today. The older cache deploy d-566d17 (minute 73) is innocent. Decoys:
+      db disk at 70%, cache retry WARNs.

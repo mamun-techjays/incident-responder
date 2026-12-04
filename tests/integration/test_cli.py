@@ -92,6 +92,7 @@ NEW_INCIDENTS = [
     ("expired_cert", "expired_cert in queue", 'renew_cert {"service": "queue"}'),
     ("downstream_timeout", "downstream_timeout in api", "rollback_deploy"),
     ("connection_leak", "connection_leak in api", "rollback_deploy"),
+    ("cache_too_small", "bad_config_deploy in cache", "rollback_deploy"),
 ]
 
 

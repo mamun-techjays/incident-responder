@@ -27,6 +27,7 @@ TIMEOUT = FaultName.DOWNSTREAM_TIMEOUT
 TIMEOUT_KEY = "upstream.timeout_ms"
 CONN_LEAK = FaultName.CONNECTION_LEAK
 FULL_POOL_LINE = "timeout acquiring db connection from pool (100/100 in use)"
+SMALL_CACHE = FaultName.CACHE_TOO_SMALL
 SEEDS = (1, 2, 3, 4, 5)
 DIFFICULTIES = ("easy", "medium")
 
@@ -42,6 +43,7 @@ ALERTS: dict[FaultName, tuple[str, str, float]] = {
     FaultName.EXTERNAL_OUTAGE: ("api", "error_rate", 5.0),
     FaultName.DOWNSTREAM_TIMEOUT: ("api", "error_rate", 5.0),
     FaultName.CONNECTION_LEAK: ("api", "error_rate", 5.0),
+    FaultName.CACHE_TOO_SMALL: ("api", "p95_latency_ms", 3000.0),
 }
 
 
@@ -811,3 +813,65 @@ def test_connection_leak_and_bad_config_are_told_apart() -> None:
     leak_used = _values(leak, "api", "connections_used", leak_deploy.ts, leak.now)
     assert max(bad_used) <= 5  # pinned at the cut pool size
     assert leak_used[-1] - leak_used[0] >= 70  # climbed to an unchanged pool size
+
+
+# --- cache_too_small --------------------------------------------------------------------------
+
+
+def _newest(world: World, service: str) -> Deploy:
+    return world.deploys(service=service, limit=1)[0]
+
+
+def test_cache_too_small_symptoms_are_in_the_api_and_the_cause_in_the_cache() -> None:
+    world, scenario = _world(SMALL_CACHE)
+    deploy = _newest(world, "cache")
+
+    assert scenario.alert.service == "api" and scenario.ground_truth.culprit_service == "cache"
+    assert [(c.key, c.old, c.new) for c in world.deploy_diff(deploy.id)] == [
+        ("maxmemory_mb", 1024, 64)
+    ]
+    assert world.deploys(service="api", limit=50) == []  # nothing changed in the api
+    assert min(_values(world, "cache", "memory_pct", deploy.ts, world.now)) >= 97.0
+    evicted = world.logs("cache", deploy.ts, world.now, level="WARN", limit=1000).lines
+    assert evicted and all(
+        re.fullmatch(r"evicted \d+ keys \(maxmemory 64mb reached\)", e.message) for e in evicted
+    )
+    misses = world.logs("api", deploy.ts, world.now, query="cache miss rate", limit=1000).lines
+    assert misses and all(m.level == "WARN" for m in misses)
+    assert world.logs("api", deploy.ts, world.now, level="ERROR", limit=10).lines == []
+
+
+def test_cache_too_small_ground_truth() -> None:
+    world, scenario = _world(SMALL_CACHE)
+    deploy = _newest(world, "cache")
+    truth = scenario.ground_truth
+
+    assert scenario.fault is SMALL_CACHE
+    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (
+        FaultType.BAD_CONFIG_DEPLOY,
+        "cache",
+        "maxmemory_mb",
+    )
+    assert (_primary(scenario).action, _primary(scenario).params) == (
+        ActionName.ROLLBACK_DEPLOY,
+        {"deploy_id": deploy.id},
+    )
+    [restore] = truth.acceptable_fixes
+    assert (restore.action, restore.params) == (
+        ActionName.UPDATE_CONFIG,
+        {"service": "cache", "key": "maxmemory_mb", "value": 1024},
+    )
+
+
+def test_cache_restarts_and_old_deploys_do_not_resolve() -> None:
+    probe, _ = _world(SMALL_CACHE)
+    background = probe.deploys(service="cache", limit=50)[-1]  # the morning's client upgrade
+    for wrong in (
+        _action(ActionName.RESTART_SERVICE, service="cache"),
+        _action(ActionName.RESTART_SERVICE, service="api"),
+        _action(ActionName.ROLLBACK_DEPLOY, deploy_id=background.id),
+    ):
+        world, _ = _world(SMALL_CACHE)
+        world._apply_action(wrong)
+        world.advance(10)
+        assert world.is_resolved() is False, wrong

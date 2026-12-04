@@ -19,6 +19,7 @@ from responder.sim.distractors import (
 )
 from responder.sim.faults.bad_config_deploy import BadConfigDeploy
 from responder.sim.faults.base import Fault
+from responder.sim.faults.cache_too_small import CacheTooSmall
 from responder.sim.faults.connection_leak import ConnectionLeak
 from responder.sim.faults.disk_full import DiskFull
 from responder.sim.faults.downstream_timeout import DownstreamTimeout
@@ -52,6 +53,7 @@ _FAULTS: Final[Mapping[FaultName, FaultFactory]] = {
     FaultName.EXTERNAL_OUTAGE: ExternalOutage,
     FaultName.DOWNSTREAM_TIMEOUT: DownstreamTimeout,
     FaultName.CONNECTION_LEAK: ConnectionLeak,
+    FaultName.CACHE_TOO_SMALL: CacheTooSmall,
 }
 
 # Red herrings that mimic one fault's symptoms, added to the common ones at `medium` and above.

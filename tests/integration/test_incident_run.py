@@ -18,7 +18,7 @@ from responder.incident import IncidentRun, ModelInfo, new_run_id, run_incident
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import MemorySink, TraceEvent, is_valid_run_id, read_trace
 from responder.sim.generator import SUPPORTED_FAULTS, generate
-from responder.types import FaultName, Outcome, RunResult
+from responder.types import FaultName, FaultType, Outcome, RunResult
 
 pytestmark = pytest.mark.integration
 
@@ -135,6 +135,27 @@ def test_scripted_model_diagnoses_from_tool_results_alone(
     else:
         assert fix is not None and (fix.action, fix.params) == (truth.action, truth.params)
     assert evidence_problems(diagnosis, run.state.tool_records) == []
+
+
+def _deploys_listed(run: IncidentRun) -> list[str]:
+    return [str(r.args["service"]) for r in run.state.tool_records if r.tool == "list_deploys"]
+
+
+@pytest.mark.parametrize("difficulty", ["easy", "medium"])
+def test_scripted_model_follows_the_logs_to_the_cache(tmp_path: Path, difficulty: str) -> None:
+    run = _run(tmp_path, 21, difficulty, fault=FaultName.CACHE_TOO_SMALL)
+
+    assert _deploys_listed(run) == ["api", "cache"]
+    diagnosis = run.result.diagnosis
+    assert diagnosis is not None
+    assert (diagnosis.category, diagnosis.culprit_service) == (FaultType.BAD_CONFIG_DEPLOY, "cache")
+
+
+def test_scripted_model_does_not_follow_when_the_alert_service_explains_it(tmp_path: Path) -> None:
+    run = _run(tmp_path, 7, "medium")  # bad_config_deploy, with cache-retry red herrings in api
+
+    assert _deploys_listed(run) == ["api"]
+    assert run.result.diagnosis is not None and run.result.diagnosis.culprit_service == "api"
 
 
 def test_a_failed_model_call_still_ends_the_trace(tmp_path: Path) -> None:
