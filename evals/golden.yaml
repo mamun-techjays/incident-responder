@@ -1,4 +1,4 @@
-# Golden set: 17 fixed incidents, each with its expected answer written down by hand.
+# Golden set: 18 fixed incidents, each with its expected answer written down by hand.
 #
 #   uv run responder golden --model primary    # a real model (about $0.01-0.04 per case)
 #   RESPONDER_LLM=fake uv run responder golden  # the offline scripted model, free
@@ -207,3 +207,18 @@ cases:
       Deploy d-33f1a2 ("release 1.8.1", minute 258) cuts upstream.timeout_ms to 200; api then logs
       "payments-gateway call timed out after 200 ms". The twin of external_outage: here the
       provider is healthy and api gives up too soon. Decoys: db disk at 70%, cache retry WARNs.
+
+  # connection_leak: an api release never returns db connections; the pool size is unchanged.
+  - seed: 21
+    fault: connection_leak
+    difficulty: medium
+    category: connection_leak
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-c2e579}}
+      - {action: restart_service, params: {service: api}}
+    note: >-
+      Deploy d-c2e579 ("release 1.8.1", minute 181) changes no config; api connections_used climbs
+      to 100/100 and requests time out for a connection from minute 252. The twin of
+      bad_config_deploy, where a deploy cuts the pool size instead. Decoys: db disk at 70%, cache
+      retry WARNs.

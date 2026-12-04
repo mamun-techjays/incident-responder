@@ -25,6 +25,8 @@ CERT = FaultName.EXPIRED_CERT
 OUTAGE = FaultName.EXTERNAL_OUTAGE
 TIMEOUT = FaultName.DOWNSTREAM_TIMEOUT
 TIMEOUT_KEY = "upstream.timeout_ms"
+CONN_LEAK = FaultName.CONNECTION_LEAK
+FULL_POOL_LINE = "timeout acquiring db connection from pool (100/100 in use)"
 SEEDS = (1, 2, 3, 4, 5)
 DIFFICULTIES = ("easy", "medium")
 
@@ -39,6 +41,7 @@ ALERTS: dict[FaultName, tuple[str, str, float]] = {
     FaultName.EXPIRED_CERT: ("queue", "error_rate", 5.0),
     FaultName.EXTERNAL_OUTAGE: ("api", "error_rate", 5.0),
     FaultName.DOWNSTREAM_TIMEOUT: ("api", "error_rate", 5.0),
+    FaultName.CONNECTION_LEAK: ("api", "error_rate", 5.0),
 }
 
 
@@ -744,3 +747,67 @@ def test_external_outage_and_downstream_timeout_are_told_apart_by_their_logs() -
     assert not any("timed out after" in m for m in outage)
     assert any("timed out after" in m for m in timeout)
     assert not any("returned 503" in m for m in timeout)
+
+
+# --- connection_leak --------------------------------------------------------------------------
+
+
+def test_connections_climb_to_the_unchanged_pool_limit() -> None:
+    world, scenario = _world(CONN_LEAK)
+    deploy = _fault_deploy(world, scenario)
+
+    assert world.deploy_diff(deploy.id) == []  # code, not config
+    assert world.config_at("api", world.now)["db.pool.max_connections"] == 100
+    used = _values(world, "api", "connections_used", deploy.ts, world.now)
+    assert used[0] <= 25 and used[-1] == 100
+    assert all(later >= earlier - 1 for earlier, later in pairwise(used))
+    full_from = deploy.ts + used.index(100)
+    assert 55 <= full_from - deploy.ts <= 95  # it takes about an hour to fill
+
+    errors = world.logs("api", deploy.ts, world.now, level="ERROR", limit=1000).lines
+    assert errors and {e.message for e in errors} == {FULL_POOL_LINE}
+    assert min(e.ts for e in errors) >= full_from
+    warns = world.logs("api", deploy.ts, world.now, query="db connection pool at", limit=100).lines
+    assert len(warns) >= 3 and all(w.level == "WARN" for w in warns)
+
+
+def test_connection_leak_ground_truth() -> None:
+    world, scenario = _world(CONN_LEAK)
+    deploy = _fault_deploy(world, scenario)
+    truth = scenario.ground_truth
+
+    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (
+        FaultType.CONNECTION_LEAK,
+        "api",
+        deploy.id,
+    )
+    assert (_primary(scenario).action, _primary(scenario).params) == (
+        ActionName.ROLLBACK_DEPLOY,
+        {"deploy_id": deploy.id},
+    )
+    [restart] = truth.acceptable_fixes
+    assert (restart.action, restart.params) == (ActionName.RESTART_SERVICE, {"service": "api"})
+
+
+def test_leak_restart_buys_time_and_the_alert_returns() -> None:
+    world, _ = _world(CONN_LEAK)
+
+    world._apply_action(_action(ActionName.RESTART_SERVICE, service="api"))
+    world.advance(5)
+    assert world.is_resolved() is True
+    world.advance(120)  # the leak starts again from the restart
+    assert world.is_resolved() is False
+
+
+def test_connection_leak_and_bad_config_are_told_apart() -> None:
+    bad, bad_scenario = _world(FaultName.BAD_CONFIG_DEPLOY)
+    leak, leak_scenario = _world(CONN_LEAK)
+    bad_deploy = _fault_deploy(bad, bad_scenario)
+    leak_deploy = _fault_deploy(leak, leak_scenario)
+
+    assert [c.key for c in bad.deploy_diff(bad_deploy.id)] == ["db.pool.max_connections"]
+    assert leak.deploy_diff(leak_deploy.id) == []
+    bad_used = _values(bad, "api", "connections_used", bad_deploy.ts, bad.now)
+    leak_used = _values(leak, "api", "connections_used", leak_deploy.ts, leak.now)
+    assert max(bad_used) <= 5  # pinned at the cut pool size
+    assert leak_used[-1] - leak_used[0] >= 70  # climbed to an unchanged pool size

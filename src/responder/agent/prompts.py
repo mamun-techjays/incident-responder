@@ -30,6 +30,8 @@ _CATEGORIES: Final[dict[FaultType, str]] = {
     "than the dependency normally takes",
     FaultType.EXTERNAL_OUTAGE: "a dependency outside this system is failing on its side (it "
     "returns errors or does not answer); nothing in this system changed",
+    FaultType.CONNECTION_LEAK: "a service takes connections and never gives them back, until none "
+    "are left; the connection limit itself did not change",
     FaultType.UNKNOWN: "the evidence does not support a cause",
 }
 

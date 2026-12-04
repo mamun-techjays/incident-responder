@@ -19,6 +19,7 @@ from responder.sim.distractors import (
 )
 from responder.sim.faults.bad_config_deploy import BadConfigDeploy
 from responder.sim.faults.base import Fault
+from responder.sim.faults.connection_leak import ConnectionLeak
 from responder.sim.faults.disk_full import DiskFull
 from responder.sim.faults.downstream_timeout import DownstreamTimeout
 from responder.sim.faults.expired_cert import ExpiredCert
@@ -50,6 +51,7 @@ _FAULTS: Final[Mapping[FaultName, FaultFactory]] = {
     FaultName.EXPIRED_CERT: ExpiredCert,
     FaultName.EXTERNAL_OUTAGE: ExternalOutage,
     FaultName.DOWNSTREAM_TIMEOUT: DownstreamTimeout,
+    FaultName.CONNECTION_LEAK: ConnectionLeak,
 }
 
 # Red herrings that mimic one fault's symptoms, added to the common ones at `medium` and above.

@@ -91,6 +91,7 @@ NEW_INCIDENTS = [
     ("disk_full", "disk_full in db", 'free_disk {"service": "db"}'),
     ("expired_cert", "expired_cert in queue", 'renew_cert {"service": "queue"}'),
     ("downstream_timeout", "downstream_timeout in api", "rollback_deploy"),
+    ("connection_leak", "connection_leak in api", "rollback_deploy"),
 ]
 
 

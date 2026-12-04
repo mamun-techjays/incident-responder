@@ -48,6 +48,7 @@ class FaultType(StrEnum):
     DISK_FULL = "disk_full"
     DOWNSTREAM_TIMEOUT = "downstream_timeout"
     EXTERNAL_OUTAGE = "external_outage"  # the cause is outside this system: nothing here to fix
+    CONNECTION_LEAK = "connection_leak"
     UNKNOWN = "unknown"  # the agent may answer this; never a ground truth for fixable cases
 
 

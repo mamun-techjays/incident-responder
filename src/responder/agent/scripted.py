@@ -16,6 +16,8 @@ request is answered from what the conversation already holds:
    - it dropped an index (a removed `index.<table>.<column>` key): `missing_index`, recreate it;
    - it shortened a timeout on calls to an upstream dependency: `downstream_timeout`, roll it back;
    - it changed other config: `bad_config_deploy`, roll it back;
+   - it changed no config and the logs show requests timing out for a db connection from a full
+     pool: `connection_leak`, roll it back;
    - it changed no config, the alert is on memory_pct and memory kept rising: `memory_leak`,
      roll it back;
    - otherwise "unknown", with no fix.
@@ -201,7 +203,7 @@ def _cause(
     metrics: MetricSeries | None,
     lines: list[LogLine],
 ) -> _Cause | None:
-    return _cause_in_logs(alert, lines) or _cause_in_deploy(alert, detail, metrics)
+    return _cause_in_logs(alert, lines) or _cause_in_deploy(alert, detail, metrics, lines)
 
 
 def _cause_in_logs(alert: Alert, lines: list[LogLine]) -> _Cause | None:
@@ -258,7 +260,7 @@ def _last_with(lines: list[LogLine], text: str) -> LogLine | None:
 
 
 def _cause_in_deploy(
-    alert: Alert, detail: DeployDetail | None, metrics: MetricSeries | None
+    alert: Alert, detail: DeployDetail | None, metrics: MetricSeries | None, lines: list[LogLine]
 ) -> _Cause | None:
     if detail is None:
         return None
@@ -304,6 +306,18 @@ def _cause_in_deploy(
             update={"rationale": f"Undo the config change made by {deploy.id}."}
         )
         return _Cause(FaultType.BAD_CONFIG_DEPLOY, deploy.service, summary, fix)
+    starved = _last_with(lines, "acquiring db connection from pool")
+    if starved is not None:
+        summary = (
+            f"{deploy.service} ran out of db connections: at minute {starved.ts} it logged "
+            f"'{starved.message[:100]}', but the pool size did not change. The newest deploy, "
+            f"{deploy.id} ({deploy.version}) at minute {deploy.ts}, changed no config, so its code "
+            "is the likely leak."
+        )
+        fix = rollback.model_copy(
+            update={"rationale": f"Roll back {deploy.id}, whose new version leaks connections."}
+        )
+        return _Cause(FaultType.CONNECTION_LEAK, deploy.service, summary, fix, line=starved)
     points = metrics.points if metrics is not None else []
     if alert.metric == "memory_pct" and len(points) > 1 and points[-1].v - points[0].v >= RISING_BY:
         summary = (
