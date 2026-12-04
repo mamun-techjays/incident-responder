@@ -5,7 +5,7 @@ from typing import Protocol
 from pydantic import Field
 
 from responder.sim.state import SimModel
-from responder.types import ConfigValue, LogLevel, SimMinute
+from responder.types import ActionName, ConfigValue, LogLevel, SimMinute
 
 
 class LogEvent(SimModel):
@@ -35,6 +35,13 @@ class StateView(Protocol):
 
     def last_restart(self, service: str, t: SimMinute) -> SimMinute | None:
         """The latest minute at or before `t` when `service` was restarted, or None."""
+        ...
+
+    def last_applied(self, service: str, action: ActionName, t: SimMinute) -> SimMinute | None:
+        """The latest minute at or before `t` when `action` took effect on `service`, or None.
+
+        Only fixes that change no config are recorded here: `renew_cert` and `free_disk`.
+        """
         ...
 
 

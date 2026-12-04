@@ -22,8 +22,10 @@ INDEX_KEY = "index.orders.customer_id"
 SEEDS = (1, 2, 3, 4, 5)
 DIFFICULTIES = ("easy", "medium")
 
-# What each fault's alert watches: (service, metric, threshold), all "above".
-ALERTS = {
+# What each fault's alert watches: (service, metric, threshold), all "above". Twins share a rule on
+# purpose (several incidents alert on api error_rate), so a world is checked against each distinct
+# rule once: its own rule fires, and every other rule stays quiet.
+ALERTS: dict[FaultName, tuple[str, str, float]] = {
     FaultName.BAD_CONFIG_DEPLOY: ("api", "error_rate", 5.0),
     LEAK: ("api", "memory_pct", 90.0),
     INDEX: ("db", "query_p95_ms", 1000.0),
@@ -67,6 +69,16 @@ def _primary(scenario: Scenario) -> ProposedAction:
     return fix
 
 
+def _rules() -> list[tuple[str, str, float]]:
+    """Every distinct alert rule, once."""
+    return list(dict.fromkeys(ALERTS.values()))
+
+
+# Incidents with a fix (an outside cause has none), and those that also accept another fix.
+FIXABLE = tuple(f for f in SUPPORTED_FAULTS if _world(f)[1].ground_truth.primary_fix is not None)
+WITH_ALTERNATIVES = tuple(f for f in FIXABLE if _world(f)[1].ground_truth.acceptable_fixes)
+
+
 # --- every supported fault ---------------------------------------------------------------------
 
 
@@ -91,14 +103,16 @@ def test_each_fault_trips_only_its_own_alert(fault: FaultName, difficulty: str) 
         world, scenario = _world(fault, seed, difficulty)
         alert = scenario.alert
 
-        assert (alert.service, alert.metric, alert.threshold) == ALERTS[fault]
+        own = ALERTS[fault]
+        assert (alert.service, alert.metric, alert.threshold) == own
         assert alert.comparator == "above" and alert.fired_at == world.now
-        for other, (service, metric, threshold) in ALERTS.items():
+        for rule in _rules():
+            service, metric, threshold = rule
             recent = _values(world, service, metric, world.now - 3, world.now)
-            if other is fault:
+            if rule == own:
                 assert all(v > threshold for v in recent), (seed, service, metric, recent)
             else:
-                assert all(v <= threshold for v in recent), (seed, other, service, metric, recent)
+                assert all(v <= threshold for v in recent), (seed, service, metric, recent)
 
 
 @pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
@@ -119,7 +133,7 @@ def test_the_alert_never_clears_without_a_fix(fault: FaultName) -> None:
     assert world.is_resolved() is False
 
 
-@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
+@pytest.mark.parametrize("fault", FIXABLE)
 def test_the_primary_fix_resolves_after_the_verify_window(fault: FaultName) -> None:
     world, scenario = _world(fault)
 
@@ -131,10 +145,13 @@ def test_the_primary_fix_resolves_after_the_verify_window(fault: FaultName) -> N
     assert world.is_resolved() is True
 
 
-@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
+def test_some_incidents_accept_more_than_one_fix() -> None:
+    assert len(WITH_ALTERNATIVES) >= 3
+
+
+@pytest.mark.parametrize("fault", WITH_ALTERNATIVES)
 def test_every_acceptable_fix_resolves(fault: FaultName) -> None:
     _, scenario = _world(fault)
-    assert scenario.ground_truth.acceptable_fixes
 
     for fix in scenario.ground_truth.acceptable_fixes:
         world, _ = _world(fault)
@@ -143,7 +160,7 @@ def test_every_acceptable_fix_resolves(fault: FaultName) -> None:
         assert world.is_resolved() is True, fix
 
 
-@pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
+@pytest.mark.parametrize("fault", FIXABLE)
 def test_the_past_never_changes_after_a_fix(fault: FaultName) -> None:
     world, scenario = _world(fault)
     then = world.now

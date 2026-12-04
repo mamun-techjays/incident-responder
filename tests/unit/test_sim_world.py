@@ -273,11 +273,14 @@ def test_past_logs_never_change_after_actions_and_time() -> None:
     assert world.logs("api", 0, before.lines[-1].ts, limit=1_000_000) == before
 
 
-def test_unsupported_action_raises() -> None:
+@pytest.mark.parametrize("action", list(ActionName))
+def test_every_action_is_handled_by_the_world(action: ActionName) -> None:
+    # Exhaustiveness is checked by mypy (`assert_never` in `_apply_action`); this pins that no
+    # action falls through to it at run time. Wrong parameters still raise.
     world, _ = _world()
 
-    with pytest.raises(SimError):
-        world._apply_action(_action(ActionName.FREE_DISK, service="db"))
+    with pytest.raises(SimError, match="takes params"):
+        world._apply_action(_action(action, bogus="x"))
 
 
 def test_rollback_of_unknown_deploy_raises() -> None:
@@ -445,3 +448,38 @@ def test_generator_rejects_unsupported_requests(
 ) -> None:
     with pytest.raises(SimError):
         generate(1, fault, difficulty, kind)
+
+
+@pytest.mark.parametrize(
+    ("action", "service"), [(ActionName.RENEW_CERT, "queue"), (ActionName.FREE_DISK, "db")]
+)
+def test_renew_cert_and_free_disk_take_effect_from_the_next_minute(
+    action: ActionName, service: str
+) -> None:
+    world, _ = _world()
+    now = world.now
+
+    world._apply_action(_action(action, service=service))
+
+    assert world.last_applied(service, action, now) is None
+    assert world.last_applied(service, action, now + 1) == now + 1
+    assert world.last_applied("api", action, now + 1) is None
+    world.advance(1)
+    assert world.is_resolved() is False  # neither fixes a bad config deploy
+
+
+@pytest.mark.parametrize("action", [ActionName.RENEW_CERT, ActionName.FREE_DISK])
+def test_renew_cert_and_free_disk_reject_an_unknown_service(action: ActionName) -> None:
+    world, _ = _world()
+
+    with pytest.raises(SimError, match="unknown service"):
+        world._apply_action(_action(action, service="payments-gateway"))
+
+
+def test_last_applied_records_only_renewals_and_clean_ups() -> None:
+    world, _ = _world()
+
+    world._apply_action(_action(ActionName.RESTART_SERVICE, service="api"))
+
+    assert world.last_applied("api", ActionName.RESTART_SERVICE, world.now + 1) is None
+    assert world.last_restart("api", world.now + 1) == world.now + 1

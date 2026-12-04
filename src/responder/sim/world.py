@@ -11,7 +11,7 @@ the agent has already read stays exactly as it was.
 import re
 from bisect import insort
 from collections.abc import Mapping, Sequence
-from typing import Final
+from typing import Final, assert_never
 
 from responder.errors import SimError
 from responder.sim.clock import SimClock
@@ -91,6 +91,7 @@ class World:
         self._deploys: list[DeployRecord] = []
         self._config_events: list[_ConfigEvent] = []
         self._restarts: list[tuple[str, SimMinute]] = []
+        self._applied: list[tuple[str, ActionName, SimMinute]] = []  # renew_cert, free_disk
         for record in sorted(deploys, key=lambda r: r.deploy.ts):
             self._add_deploy(record)
 
@@ -238,6 +239,14 @@ class World:
         self._check_service(service)
         return max((at for s, at in self._restarts if s == service and at <= t), default=None)
 
+    def last_applied(self, service: str, action: ActionName, t: SimMinute) -> SimMinute | None:
+        """The latest minute at or before `t` when `action` took effect on `service`, or None."""
+        self._check_service(service)
+        return max(
+            (at for s, a, at in self._applied if s == service and a is action and at <= t),
+            default=None,
+        )
+
     def is_resolved(self, window_min: int = 5) -> bool:
         """True when every fault's alert metric has been on the OK side for `window_min` minutes."""
         return all(fault.is_resolved(self, window_min) for fault in self._faults)
@@ -267,8 +276,13 @@ class World:
             case ActionName.CREATE_INDEX:
                 _expect_params(action, {"table", "column"})
                 self._create_index(_str_param(action, "table"), _str_param(action, "column"))
+            case ActionName.RENEW_CERT | ActionName.FREE_DISK:
+                _expect_params(action, {"service"})
+                service = _str_param(action, "service")
+                self._check_service(service)
+                self._applied.append((service, action.action, self.now + 1))
             case _:
-                raise SimError(f"action {action.action.value!r} is not supported by this world")
+                assert_never(action.action)
 
     def _rollback(self, deploy_id: str) -> None:
         target = self._find_deploy(deploy_id)
