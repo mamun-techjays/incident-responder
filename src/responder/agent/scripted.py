@@ -14,6 +14,7 @@ request is answered from what the conversation already holds:
      that dependency is the culprit, and there is no fix.
    Then from the newest deploy:
    - it dropped an index (a removed `index.<table>.<column>` key): `missing_index`, recreate it;
+   - it shortened a timeout on calls to an upstream dependency: `downstream_timeout`, roll it back;
    - it changed other config: `bad_config_deploy`, roll it back;
    - it changed no config, the alert is on memory_pct and memory kept rising: `memory_leak`,
      roll it back;
@@ -281,6 +282,17 @@ def _cause_in_deploy(
             rationale=f"Recreate the index on {table}.{column} that {deploy.id} dropped.",
         )
         return _Cause(FaultType.MISSING_INDEX, deploy.service, summary, fix)
+    shortened = next((c for c in diff if _shortened_upstream_timeout(c)), None)
+    if shortened is not None:
+        summary = (
+            f"Deploy {deploy.id} to {deploy.service} at minute {deploy.ts} cut {shortened.key} "
+            f"from {shortened.old} to {shortened.new}; calls to the dependency now time out and "
+            f"{alert.metric} rose above {alert.threshold:g}."
+        )
+        fix = rollback.model_copy(
+            update={"rationale": f"Undo {deploy.id}, which made the timeout too short."}
+        )
+        return _Cause(FaultType.DOWNSTREAM_TIMEOUT, deploy.service, summary, fix)
     if diff:
         change = diff[0]
         summary = (
@@ -305,6 +317,17 @@ def _cause_in_deploy(
         )
         return _Cause(FaultType.MEMORY_LEAK, deploy.service, summary, fix, confidence=0.7)
     return None
+
+
+def _shortened_upstream_timeout(change: ConfigChange) -> bool:
+    old, new = change.old, change.new
+    return (
+        change.key.startswith("upstream.")
+        and change.key.endswith("timeout_ms")
+        and isinstance(old, int | float)
+        and isinstance(new, int | float)
+        and new < old
+    )
 
 
 def _deploy_evidence(detail: tuple[str, DeployDetail] | None) -> list[Evidence]:

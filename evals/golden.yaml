@@ -1,4 +1,4 @@
-# Golden set: 16 fixed incidents, each with its expected answer written down by hand.
+# Golden set: 17 fixed incidents, each with its expected answer written down by hand.
 #
 #   uv run responder golden --model primary    # a real model (about $0.01-0.04 per case)
 #   RESPONDER_LLM=fake uv run responder golden  # the offline scripted model, free
@@ -193,3 +193,17 @@ cases:
       From minute 242 api logs "payments-gateway returned 503 Service Unavailable"; no deploy or
       config change explains it. Restarting api or rolling back the newest deploy (queue d-3bc504)
       would be a guess. Decoys: db disk at 70%, cache retry WARNs.
+
+  # downstream_timeout: an api deploy cuts upstream.timeout_ms from 2000 to 200; the provider is fine.
+  - seed: 21
+    fault: downstream_timeout
+    difficulty: medium
+    category: downstream_timeout
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-33f1a2}}
+      - {action: update_config, params: {service: api, key: upstream.timeout_ms, value: 2000}}
+    note: >-
+      Deploy d-33f1a2 ("release 1.8.1", minute 258) cuts upstream.timeout_ms to 200; api then logs
+      "payments-gateway call timed out after 200 ms". The twin of external_outage: here the
+      provider is healthy and api gives up too soon. Decoys: db disk at 70%, cache retry WARNs.

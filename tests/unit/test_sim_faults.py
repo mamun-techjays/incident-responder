@@ -23,6 +23,8 @@ INDEX_KEY = "index.orders.customer_id"
 DISK = FaultName.DISK_FULL
 CERT = FaultName.EXPIRED_CERT
 OUTAGE = FaultName.EXTERNAL_OUTAGE
+TIMEOUT = FaultName.DOWNSTREAM_TIMEOUT
+TIMEOUT_KEY = "upstream.timeout_ms"
 SEEDS = (1, 2, 3, 4, 5)
 DIFFICULTIES = ("easy", "medium")
 
@@ -36,6 +38,7 @@ ALERTS: dict[FaultName, tuple[str, str, float]] = {
     FaultName.DISK_FULL: ("db", "disk_pct", 95.0),
     FaultName.EXPIRED_CERT: ("queue", "error_rate", 5.0),
     FaultName.EXTERNAL_OUTAGE: ("api", "error_rate", 5.0),
+    FaultName.DOWNSTREAM_TIMEOUT: ("api", "error_rate", 5.0),
 }
 
 
@@ -671,3 +674,73 @@ def test_nothing_in_the_system_ends_an_outside_outage() -> None:
 def test_fixable_scenarios_stay_standard() -> None:
     for fault in FIXABLE:
         assert _world(fault)[1].kind == "standard", fault
+
+
+# --- downstream_timeout -----------------------------------------------------------------------
+
+
+def test_timeout_errors_name_the_configured_timeout() -> None:
+    world, _ = _world(TIMEOUT)
+    deploy = world.deploys(service="api", limit=1)[0]
+
+    assert [(c.key, c.old, c.new) for c in world.deploy_diff(deploy.id)] == [
+        (TIMEOUT_KEY, 2000, 200)
+    ]
+    errors = world.logs("api", deploy.ts, world.now, level="ERROR", limit=1000).lines
+    assert errors
+    assert {e.message for e in errors} == {"payments-gateway call timed out after 200 ms"}
+    retries = world.logs("api", deploy.ts, world.now, query="retrying payments", limit=1000).lines
+    assert retries and all(r.level == "WARN" for r in retries)
+    assert world.logs("api", 0, deploy.ts - 1, level="ERROR", limit=10).lines == []
+
+
+def test_downstream_timeout_ground_truth() -> None:
+    world, scenario = _world(TIMEOUT)
+    deploy = world.deploys(service="api", limit=1)[0]
+    truth = scenario.ground_truth
+
+    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (
+        FaultType.DOWNSTREAM_TIMEOUT,
+        "api",
+        TIMEOUT_KEY,
+    )
+    assert (_primary(scenario).action, _primary(scenario).params) == (
+        ActionName.ROLLBACK_DEPLOY,
+        {"deploy_id": deploy.id},
+    )
+    [restore] = truth.acceptable_fixes
+    assert (restore.action, restore.params) == (
+        ActionName.UPDATE_CONFIG,
+        {"service": "api", "key": TIMEOUT_KEY, "value": 2000},
+    )
+
+
+def test_raising_the_timeout_resolves_and_a_restart_does_not() -> None:
+    raised, _ = _world(TIMEOUT)
+    raised._apply_action(
+        _action(ActionName.UPDATE_CONFIG, service="api", key=TIMEOUT_KEY, value=1000)
+    )
+    raised.advance(5)
+    assert raised.is_resolved() is True
+
+    for wrong in (
+        _action(ActionName.RESTART_SERVICE, service="api"),
+        _action(ActionName.UPDATE_CONFIG, service="api", key=TIMEOUT_KEY, value=300),
+    ):
+        world, _ = _world(TIMEOUT)
+        world._apply_action(wrong)
+        world.advance(10)
+        assert world.is_resolved() is False, wrong
+
+
+def test_external_outage_and_downstream_timeout_are_told_apart_by_their_logs() -> None:
+    def errors(fault: FaultName) -> list[str]:
+        world, _ = _world(fault)
+        return [e.message for e in world.logs("api", 0, world.now, level="ERROR", limit=1000).lines]
+
+    outage, timeout = errors(OUTAGE), errors(TIMEOUT)
+
+    assert any("returned 503" in m for m in outage)
+    assert not any("timed out after" in m for m in outage)
+    assert any("timed out after" in m for m in timeout)
+    assert not any("returned 503" in m for m in timeout)

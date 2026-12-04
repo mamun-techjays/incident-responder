@@ -18,7 +18,8 @@ PROMPT_VERSION: Final = "v3"  # v3: outside causes, following errors across serv
 # What each category means: the mechanism that is broken, never a scenario's details.
 _CATEGORIES: Final[dict[FaultType, str]] = {
     FaultType.BAD_CONFIG_DEPLOY: "a deploy set a configuration value to a bad one, such as a "
-    "limit, a size or a flag",
+    'limit, a size or a flag (a too-short timeout on calls to a dependency is "downstream_timeout" '
+    "instead)",
     FaultType.MEMORY_LEAK: "a service's memory keeps growing until it runs out, usually because "
     "of new code",
     FaultType.MISSING_INDEX: "a database index that queries rely on is missing, so they scan "
