@@ -1,4 +1,4 @@
-"""Prompts v1 (SPEC §6): required content, and no hint of any scenario's answer."""
+"""Prompts v2 (SPEC §6): required content, and no hint of any scenario's answer."""
 
 import re
 
@@ -23,7 +23,7 @@ ALL_PROMPTS = [SYSTEM, DIAGNOSE_PROMPT, evidence_repair_prompt(["evidence 1: exa
 
 
 def test_version_is_set() -> None:
-    assert PROMPT_VERSION == "v1"
+    assert PROMPT_VERSION == "v2"
 
 
 @pytest.mark.parametrize(
@@ -48,10 +48,17 @@ def test_diagnose_prompt_lists_every_category_and_action() -> None:
         assert action.value in DIAGNOSE_PROMPT
 
 
+def test_diagnose_prompt_defines_every_category_by_what_is_broken() -> None:
+    for category in FaultType:
+        assert re.search(rf'^  - "{category.value}": \w', DIAGNOSE_PROMPT, re.MULTILINE), category
+    assert "not by what triggered it" in DIAGNOSE_PROMPT
+
+
 @pytest.mark.parametrize("prompt", ALL_PROMPTS)
 def test_prompts_carry_no_scenario_answer(prompt: str) -> None:
     lowered = prompt.lower()
-    for leak in ("pool", "max_connections", "canary", "seed", "ground truth", "red herring"):
+    leaks = ("pool", "max_connections", "orders", "customer_id", "index.", "heap", "gc pause")
+    for leak in (*leaks, "canary", "seed", "ground truth", "red herring"):
         assert leak not in lowered
     assert re.search(r"\bd-[0-9a-f]{6}\b", prompt) is None  # no real deploy id
 

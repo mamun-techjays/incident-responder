@@ -11,14 +11,16 @@
 # `json_object` asks only for JSON and puts the schema in the prompt. Both are validated locally
 # and repaired up to twice.
 #
-# Lineup: two OpenAI sizes plus a Gemini flagship, so the model-swap eval also crosses providers.
+# Lineup: Gemini only (2026-12-04), because only GEMINI_API_KEY is available. The model-swap eval
+# compares three Gemini sizes; adding OpenAI back is a change here only (see below).
+# gemini-3.8-flash is 0.75 / 3.75 until 2026-12-31, then 1.50 / 7.50: update its prices then.
 default: primary
 models:
-  primary: {model: openai/gpt-6.2-sol,     reasoning_effort: low, price_in_per_mtok: 2.00, price_out_per_mtok: 10.00}
-  small:   {model: openai/gpt-6-luna,      reasoning_effort: low, price_in_per_mtok: 0.10, price_out_per_mtok: 0.50}
-  large:   {model: gemini/gemini-4-carbon, reasoning_effort: low, price_in_per_mtok: 4.00, price_out_per_mtok: 20.00}
+  primary: {model: gemini/gemini-3.8-flash,      reasoning_effort: low, price_in_per_mtok: 0.75, price_out_per_mtok: 3.75}
+  small:   {model: gemini/gemini-3.5-flash-lite, reasoning_effort: low, price_in_per_mtok: 0.30, price_out_per_mtok: 2.50}
+  large:   {model: gemini/gemini-4-carbon,       reasoning_effort: low, price_in_per_mtok: 4.00, price_out_per_mtok: 20.00}
 
-# Alternatives with only one provider's key:
-#   OpenAI only: large   -> openai/gpt-6.2-astra          (8.00 / 40.00)
-#   Gemini only: primary -> gemini/gemini-3.8-flash       (0.75 / 3.75 until 2026-12-31, then 1.50 / 7.50)
-#                small   -> gemini/gemini-3.5-flash-lite  (0.30 / 2.50)
+# The earlier lineup, with an OpenAI key (OPENAI_API_KEY):
+#   primary -> openai/gpt-6.2-sol  (2.00 / 10.00)
+#   small   -> openai/gpt-6-luna   (0.10 / 0.50)
+#   large   -> openai/gpt-6.2-astra (8.00 / 40.00), for OpenAI only

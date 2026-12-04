@@ -22,10 +22,10 @@ def test_repo_models_config_loads() -> None:
     config = load_models_config(MODELS)
 
     assert config.default == "primary"
-    assert config.resolve().model == "openai/gpt-6.2-sol"
+    assert config.resolve().model == "gemini/gemini-3.8-flash"
     assert {alias: m.model for alias, m in config.models.items()} == {
-        "primary": "openai/gpt-6.2-sol",
-        "small": "openai/gpt-6-luna",
+        "primary": "gemini/gemini-3.8-flash",
+        "small": "gemini/gemini-3.5-flash-lite",
         "large": "gemini/gemini-4-carbon",
     }
     assert all(m.reasoning_effort == "low" for m in config.models.values())  # ADR-0005

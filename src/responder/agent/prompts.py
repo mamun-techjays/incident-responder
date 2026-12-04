@@ -12,7 +12,22 @@ from responder.config import BudgetConfig
 from responder.sim.metrics import SERVICES
 from responder.types import ActionName, Alert, FaultType, SimMinute
 
-PROMPT_VERSION: Final = "v1"
+PROMPT_VERSION: Final = "v2"  # v2: each category is defined by what is broken (T1.9)
+
+# What each category means: the mechanism that is broken, never a scenario's details.
+_CATEGORIES: Final[dict[FaultType, str]] = {
+    FaultType.BAD_CONFIG_DEPLOY: "a deploy set a configuration value to a bad one, such as a "
+    "limit, a size or a flag",
+    FaultType.MEMORY_LEAK: "a service's memory keeps growing until it runs out, usually because "
+    "of new code",
+    FaultType.MISSING_INDEX: "a database index that queries rely on is missing, so they scan "
+    "whole tables",
+    FaultType.EXPIRED_CERT: "a TLS certificate has expired, so connections fail at the handshake",
+    FaultType.DISK_FULL: "a disk is full, so writes fail",
+    FaultType.DOWNSTREAM_TIMEOUT: "calls to a dependency time out because the timeout is shorter "
+    "than the dependency normally takes",
+    FaultType.UNKNOWN: "the evidence does not support a cause",
+}
 
 _ACTION_PARAMS: Final[dict[ActionName, str]] = {
     ActionName.ROLLBACK_DEPLOY: "deploy_id",
@@ -56,9 +71,12 @@ DIAGNOSE_PROMPT: Final = (
     """\
 The investigation is over and no more tools can be called. Give your diagnosis as one JSON \
 object with these fields:
-- "category": one of """
-    + ", ".join(f'"{category.value}"' for category in FaultType)
-    + """. Use "unknown" only when the evidence does not support a cause.
+- "category": the kind of fault, one of:
+"""
+    + "\n".join(f'  - "{category.value}": {meaning}' for category, meaning in _CATEGORIES.items())
+    + """
+  Choose by what is broken, not by what triggered it: a deploy can trigger any of these. \
+Use "unknown" only when the evidence does not support a cause.
 - "culprit_service": the service where the fault is.
 - "summary": what is wrong and why, at most 400 characters.
 - "evidence": one or more objects {"tool_call_id": "tc_N", "ref": "...", "claim": "..."}. \
