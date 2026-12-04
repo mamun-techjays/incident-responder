@@ -115,12 +115,41 @@ Every run writes `traces/<run_id>.jsonl`: one event per line for the run start, 
 
 ## How it works
 
+The agent is a LangGraph state graph. LangGraph drew this diagram from the compiled graph (`just graph`), and a test fails if this copy stops matching the code.
+
+```mermaid
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	triage(triage)
+	investigate(investigate)
+	diagnose(diagnose)
+	finalize(finalize)
+	escalate(escalate)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> triage;
+	diagnose -.-> escalate;
+	diagnose -.-> finalize;
+	investigate -.-> diagnose;
+	investigate -.-> escalate;
+	triage --> investigate;
+	escalate --> __end__;
+	finalize --> __end__;
+	investigate -.-> investigate;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
 ```
-alert ─► triage ─► investigate ⇄ read-only tools ─► diagnose ─► finalize ─► ESCALATED (unverified)
-                        │                               │                   diagnosis + proposed fix
-                        └── budget, bad output, ────────┴─► escalate ─► ESCALATED (budget, guardrail,
-                            unknown cause                                          unknown_cause)
-```
+
+How to read it:
+- **Solid edges are fixed. Dotted edges are routing decisions**, made by two plain functions in `agent/graph.py`: `route_after_investigate` and `route_after_diagnose`.
+- **`investigate` loops on itself.** Each pass is one model call, and the read-only tools the model asks for run inside that node. The loop ends when the model asks for no more tools, or when only the model calls kept for the diagnosis are left.
+- **`escalate` takes any run that has to stop:** a spent budget (`budget`), citations still bad after one repair (`guardrail`), or no confident cause (`unknown_cause`).
+- **In M1 both ends report `ESCALATED`.** `finalize` hands a human the diagnosis and proposed fix, with reason `unverified`, because no fix is applied yet. M2 adds approve, apply and verify steps, and only verify can report `RESOLVED`.
 
 - **Agent** (`agent/`): a LangGraph state machine. The nodes are plain functions, so they can be tested without LangGraph.
   - The model investigates with `search_logs`, `get_metrics`, `read_config`, `list_deploys` and `get_deploy`. It then returns a `Diagnosis`: category, culprit, summary, evidence, confidence and a proposed fix.
@@ -177,6 +206,7 @@ No temperature is sent to any model. Each alias sets a reasoning effort instead,
 | `just ci` | Ruff lint and format check, strict mypy and every offline test |
 | `just test` | Fast offline tests only |
 | `just ui` | The local Streamlit UI |
+| `just graph` | Print the agent graph as LangGraph draws it (Mermaid), for the README |
 | `just eval-smoke`, `just eval`, `just eval-gate` | Eval runs and the quality gate (M3; they need a key and cost money) |
 
 About the tests:

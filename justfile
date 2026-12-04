@@ -27,6 +27,10 @@ lint:
 typecheck:
     uv run mypy
 
+# Print the agent graph as LangGraph draws it from the compiled code (Mermaid; offline)
+graph:
+    @uv run python -c "import sys; from responder.agent.graph import mermaid_diagram; sys.stdout.write(mermaid_diagram())"
+
 # Local Streamlit UI: run an incident or replay a saved trace (ADR-0002)
 ui:
     uv run streamlit run src/responder/ui/app.py

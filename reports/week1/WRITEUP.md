@@ -44,10 +44,11 @@ Week 1 is the framework, so the agent diagnoses and proposes but does not fix. W
 - **Evidence:** this folder, which holds the write-up, [`RUNS.md`](RUNS.md) and the [sample traces](sample-traces/).
 
 ## What I'll demo
-1. **Live run:** `just ui`, then run `missing_index` seed 1 (about 15–20 s). The steps stream live: tool calls, model calls and the metric chart with the alert threshold.
-2. **Evidence:** open the evidence items to show the exact slow-query log line and the metric window they cite. Then show the run's `traces/<run_id>.jsonl` next to it.
-3. **Failure story:** replay the prompt-v1 trace, which labelled a dropped index as a bad config, and show what prompt v2 changed.
-4. **Limits:** no fix is applied yet. Week 2 adds approval, apply and verify.
+1. **The real graph:** `just graph`, then the README's diagram. It is the compiled LangGraph graph, not a slide.
+2. **Live run:** `just ui`, then run `missing_index` seed 1 (about 15–20 s). The steps stream live: tool calls, model calls and the metric chart with the alert threshold.
+3. **Evidence:** open the evidence items to show the exact slow-query log line and the metric window they cite. Then show the run's `traces/<run_id>.jsonl` next to it.
+4. **Failure story:** replay the prompt-v1 trace, which labelled a dropped index as a bad config, and show what prompt v2 changed.
+5. **Limits:** no fix is applied yet. Week 2 adds approval, apply and verify.
 - **Fallback:** a 2-minute screen recording, plus `RESPONDER_TRACE_DIR=reports/week1/sample-traces just ui` (no network needed).
 
 ## Show & Tell draw entry
@@ -55,6 +56,7 @@ Week 1 is the framework, so the agent diagnoses and proposes but does not fix. W
 - **Use case and architecture:**
   - An on-call agent diagnoses a simulated outage (api, db, cache, queue; three fault types with red herrings). Every claim cites a tool result.
   - The flow is a LangGraph state machine: triage → investigate (5 read-only tools) → diagnose (typed, evidence-checked) → finalize or escalate. Every step goes to a JSONL trace, and a Streamlit UI shows runs live or replays them.
+  - The README shows the graph as LangGraph draws it from the compiled code (`just graph`). A test fails if the README copy stops matching the code.
 - **What's working, plus latency and guardrail lessons:**
   - 9 of 9 on held-out scenarios, every citation valid, 13–33 s and about $0.01–0.04 per run.
   - Latency is almost all model calls. The memory leak is the slowest case, because the agent must look about two hours back.

@@ -2,9 +2,10 @@
 
 Any node that sets `stop` routes the run to `escalate`. This is the only module that imports
 LangGraph; nodes are plain functions over `AgentState`, wrapped for tracing and bound to their deps
-here.
+here. `mermaid_diagram` draws the same wiring for the README.
 """
 
+from collections.abc import Mapping
 from typing import Final, Literal, Protocol
 
 from langgraph.graph import END, START, StateGraph
@@ -18,6 +19,7 @@ from responder.agent.nodes.investigate import investigate
 from responder.agent.nodes.triage import triage
 from responder.agent.state import AgentState, AgentUpdate
 from responder.agent.tracing import Node, traced
+from responder.errors import AgentError
 from responder.types import Alert
 
 
@@ -42,17 +44,34 @@ def route_after_diagnose(state: AgentState) -> Literal["finalize", "escalate"]:
     return "escalate" if state.stop is not None else "finalize"
 
 
-def build_graph(deps: AgentDeps) -> CompiledStateGraph[AgentState, None, AgentState, AgentState]:
+_NODES: Final[tuple[tuple[str, Node], ...]] = (
+    ("triage", triage),
+    ("investigate", investigate),
+    ("diagnose", diagnose),
+    ("finalize", finalize),
+    ("escalate", escalate),
+)
+
+type AgentGraph = CompiledStateGraph[AgentState, None, AgentState, AgentState]
+
+
+def build_graph(deps: AgentDeps) -> AgentGraph:
+    return _wire({name: _bind(traced(name, node), deps) for name, node in _NODES})
+
+
+def mermaid_diagram() -> str:
+    """The compiled agent graph as a Mermaid flowchart, drawn by LangGraph itself.
+
+    It uses the same wiring as `build_graph`, with nodes that are never run, so it needs no model
+    or world. Drawing is local; nothing is fetched.
+    """
+    return _wire({name: _drawing_only(name) for name, _ in _NODES}).get_graph().draw_mermaid()
+
+
+def _wire(nodes: Mapping[str, BoundNode]) -> AgentGraph:
     graph = StateGraph(AgentState)
-    nodes: dict[str, Node] = {
-        "triage": triage,
-        "investigate": investigate,
-        "diagnose": diagnose,
-        "finalize": finalize,
-        "escalate": escalate,
-    }
     for name, node in nodes.items():
-        graph.add_node(name, _bind(traced(name, node), deps))
+        graph.add_node(name, node)
     graph.add_edge(START, "triage")
     graph.add_edge("triage", "investigate")
     graph.add_conditional_edges(
@@ -74,5 +93,12 @@ def run_agent(alert: Alert, deps: AgentDeps) -> AgentState:
 def _bind(node: Node, deps: AgentDeps) -> BoundNode:
     def run(state: AgentState) -> AgentUpdate:
         return node(state, deps)
+
+    return run
+
+
+def _drawing_only(name: str) -> BoundNode:
+    def run(state: AgentState) -> AgentUpdate:
+        raise AgentError(f"node {name!r} was built to draw the graph, not to run it")
 
     return run
