@@ -32,6 +32,9 @@ evals/results/
 
 # --- Claude Code (personal settings) ---
 .claude/settings.local.json
+# Streamlit links its agent skill into the project; the links point into .venv
+.claude/skills/developing-with-streamlit
+.agents/skills/developing-with-streamlit
 
 # --- OS / editors ---
 .DS_Store

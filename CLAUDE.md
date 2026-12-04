@@ -2,6 +2,8 @@
 
 An AI on-call agent that investigates a **simulated** outage, diagnoses the root cause, proposes a fix, gets human approval, applies it in a sandbox, and **verifies the alert actually cleared** before claiming success. Built in three milestones: framework (M1) → harness (M2) → evals (M3).
 
+> **Outside readers (reviewers, evaluators):** `docs/` is local-only and not part of this repo, so the files it lists below will be missing. Start from `README.md`; the evidence for each week (write-up, real-model runs, sample traces) is in `reports/`.
+
 ## Read this first, in this order
 1. `docs/PROGRESS.md` — current state and the next task. Always start here.
 2. `docs/PLAN.md` — ordered tasks with acceptance criteria, cut-line, and each milestone's demo script. Work from this.
