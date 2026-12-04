@@ -42,7 +42,7 @@ What works today:
 
 Not yet:
 - **No fix is applied.** A run ends `ESCALATED` with the reason `unverified`: the diagnosis is ready, and a human must act on it. Applying fixes safely is M2.
-- **Real-model results so far are a smoke test, not an evaluation.** With `gemini-3.8-flash` at `medium`, prompt v2 found the right cause in 8 of 8 runs on the seeds it was tuned on and 9 of 9 on held-out seeds, with every citation valid, for about $0.01–0.04 per run (table: [`reports/week1/RUNS.md`](reports/week1/RUNS.md)). Measuring accuracy properly is M3. The golden set has so far been run only with the offline scripted model, and prompt v3 (which adds the categories for the seven new incident types) has not yet been run on a real model.
+- **Real-model results so far are a smoke test, not an evaluation.** With `gemini-3.8-flash` at `medium`, prompt v2 found the right cause in 8 of 8 runs on the seeds it was tuned on and 9 of 9 on held-out seeds, with every citation valid, for about $0.01–0.04 per run (table: [`reports/week1/RUNS.md`](reports/week1/RUNS.md)). Measuring accuracy properly is M3. The golden set has so far been run only with the offline scripted model. Prompt v3, which adds the seven new incident types, was rehearsed on tuning seeds 1 and 2: 16 of 17 runs right, with six new incidents right on both seeds and `disk_full` right on one (table: [`reports/week2/RUNS.md`](reports/week2/RUNS.md)).
 
 ## Week 1 evidence
 
@@ -66,6 +66,7 @@ RESPONDER_TRACE_DIR=reports/week1/sample-traces just ui    # replay real Gemini 
 | Golden set and its pass/fail runner | [`evals/golden.yaml`](evals/golden.yaml), [`src/responder/evals/golden.py`](src/responder/evals/golden.py), `responder golden` |
 | Every real-model run, scored against ground truth | [`reports/week1/RUNS.md`](reports/week1/RUNS.md) |
 | Sample traces: good runs, a failed run, the ambiguous case before and after the fix | [`reports/week1/sample-traces/`](reports/week1/sample-traces/) |
+| The seven new incident types on a real model (prompt v3), and one trace per incident | [`reports/week2/RUNS.md`](reports/week2/RUNS.md), [`reports/week2/sample-traces/`](reports/week2/sample-traces/) |
 | Write-ups, for general and technical readers | [`WRITEUP.md`](reports/week1/WRITEUP.md), [`WRITEUP-technical.md`](reports/week1/WRITEUP-technical.md) |
 | Demo video | [video link] |
 
