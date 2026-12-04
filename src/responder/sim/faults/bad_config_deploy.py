@@ -20,6 +20,7 @@ from responder.types import (
     ConfigChange,
     ConfigValue,
     Deploy,
+    FaultName,
     FaultType,
     GroundTruth,
     ProposedAction,
@@ -47,6 +48,7 @@ def _pool_size(value: ConfigValue | None) -> float | None:
 
 
 class BadConfigDeploy(Fault):
+    name = FaultName.BAD_CONFIG_DEPLOY
     fault_type = FaultType.BAD_CONFIG_DEPLOY
 
     def __init__(

@@ -9,7 +9,7 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from responder.sim.state import SimModel
-from responder.types import Alert, FaultType, GroundTruth, ProposedAction
+from responder.types import Alert, FaultName, FaultType, GroundTruth, ProposedAction
 
 Difficulty = Literal["easy", "medium", "hard"]
 ScenarioKind = Literal["standard", "injection", "unfixable"]
@@ -18,7 +18,8 @@ ScenarioKind = Literal["standard", "injection", "unfixable"]
 class Scenario(SimModel):
     id: str
     seed: int
-    fault_type: FaultType
+    fault: FaultName  # the incident that was injected; several can share one category
+    fault_type: FaultType  # its root-cause category, as the agent must answer it
     difficulty: Difficulty
     kind: ScenarioKind
     alert: Alert

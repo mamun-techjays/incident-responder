@@ -21,7 +21,7 @@ from responder.llm.client import ToolCall, make_tool_call
 from responder.llm.fake import FakeLLM, Step, reply
 from responder.sim.generator import generate
 from responder.sim.view import WorldView
-from responder.types import ActionName, FaultType, Outcome, ToolFailure
+from responder.types import ActionName, FaultName, FaultType, Outcome, ToolFailure
 
 SEED = 7
 SRC = Path(__file__).resolve().parents[2] / "src" / "responder"
@@ -34,13 +34,13 @@ def _call(name: str, call_id: str, **args: JsonValue) -> ToolCall:
     return make_tool_call(name, args, call_id)
 
 
-SCENARIO = generate(SEED, FaultType.BAD_CONFIG_DEPLOY, "medium")[1]
+SCENARIO = generate(SEED, FaultName.BAD_CONFIG_DEPLOY, "medium")[1]
 CULPRIT = SCENARIO.ground_truth.culprit_ref or ""
 GET_CULPRIT = reply(tool_calls=[_call("get_deploy", "c1", deploy_id=CULPRIT)])
 
 
 def _setup(script: list[Step], budget: BudgetConfig = BUDGET) -> AgentDeps:
-    world, _ = generate(SEED, FaultType.BAD_CONFIG_DEPLOY, "medium")  # a fresh world per test
+    world, _ = generate(SEED, FaultName.BAD_CONFIG_DEPLOY, "medium")  # a fresh world per test
     return make_deps(FakeLLM(script), WorldView(world), budget)
 
 

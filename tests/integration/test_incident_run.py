@@ -18,7 +18,7 @@ from responder.incident import IncidentRun, ModelInfo, new_run_id, run_incident
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import MemorySink, TraceEvent, is_valid_run_id, read_trace
 from responder.sim.generator import SUPPORTED_FAULTS, generate
-from responder.types import FaultType, Outcome, RunResult
+from responder.types import FaultName, Outcome, RunResult
 
 pytestmark = pytest.mark.integration
 
@@ -31,7 +31,7 @@ def _run(
     seed: int = 7,
     difficulty: str = "medium",
     *,
-    fault: FaultType = FaultType.BAD_CONFIG_DEPLOY,
+    fault: FaultName = FaultName.BAD_CONFIG_DEPLOY,
     llm: FakeLLM | None = None,
     agent: AgentConfig = AGENT,
     sink: MemorySink | None = None,
@@ -84,6 +84,7 @@ def test_trace_schema_of_a_real_run(tmp_path: Path) -> None:
     }
     assert start["prompt_version"] == PROMPT_VERSION
     assert start["scenario_id"] == run.result.scenario_id
+    assert (start["fault"], start["category"]) == ("bad_config_deploy", "bad_config_deploy")
 
     # nodes enter and exit in pairs, in graph order
     _assert_nodes_pair_up(events)
@@ -118,7 +119,7 @@ def test_memory_sink_sees_the_same_events_as_the_file(tmp_path: Path) -> None:
 @pytest.mark.parametrize("difficulty", ["easy", "medium"])
 @pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
 def test_scripted_model_diagnoses_from_tool_results_alone(
-    tmp_path: Path, fault: FaultType, seed: int, difficulty: str
+    tmp_path: Path, fault: FaultName, seed: int, difficulty: str
 ) -> None:
     _, scenario = generate(seed, fault, difficulty)
 
@@ -126,7 +127,7 @@ def test_scripted_model_diagnoses_from_tool_results_alone(
 
     diagnosis = run.result.diagnosis
     assert diagnosis is not None
-    assert diagnosis.category is fault
+    assert diagnosis.category is scenario.ground_truth.fault_type
     assert diagnosis.culprit_service == scenario.ground_truth.culprit_service
     fix, truth = diagnosis.proposed_fix, scenario.ground_truth.primary_fix
     assert fix is not None and truth is not None
@@ -157,7 +158,7 @@ def test_a_budget_breach_is_traced(tmp_path: Path) -> None:
 
 
 def test_run_ids_must_be_safe_file_names(tmp_path: Path) -> None:
-    world, scenario = generate(7, FaultType.BAD_CONFIG_DEPLOY, "medium")
+    world, scenario = generate(7, FaultName.BAD_CONFIG_DEPLOY, "medium")
 
     with pytest.raises(ValueError, match="run_id"):
         run_incident(

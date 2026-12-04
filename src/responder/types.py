@@ -18,7 +18,29 @@ class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class FaultName(StrEnum):
+    """The incident to inject: what the CLI, the UI and the golden set select.
+
+    Each name maps to one answer category (`FaultType`), kept in the scenario's ground truth.
+    Two names can share a category: `cache_too_small` and `cascading_failure` are both a
+    `bad_config_deploy`, found in another service than the one that alerts.
+    """
+
+    BAD_CONFIG_DEPLOY = "bad_config_deploy"
+    MEMORY_LEAK = "memory_leak"
+    MISSING_INDEX = "missing_index"
+    EXPIRED_CERT = "expired_cert"
+    DISK_FULL = "disk_full"
+    DOWNSTREAM_TIMEOUT = "downstream_timeout"
+    EXTERNAL_OUTAGE = "external_outage"
+    CONNECTION_LEAK = "connection_leak"
+    CACHE_TOO_SMALL = "cache_too_small"
+    CASCADING_FAILURE = "cascading_failure"
+
+
 class FaultType(StrEnum):
+    """The root-cause category: what the agent must answer and what the ground truth records."""
+
     BAD_CONFIG_DEPLOY = "bad_config_deploy"
     MEMORY_LEAK = "memory_leak"
     MISSING_INDEX = "missing_index"

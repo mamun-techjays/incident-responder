@@ -22,7 +22,15 @@ from responder.sim.faults.base import AlertRule, Fault
 from responder.sim.rng import derive_rng
 from responder.sim.scenario import Difficulty
 from responder.sim.state import DeployRecord, ServiceState, bump_patch, make_deploy_id
-from responder.types import ActionName, Deploy, FaultType, GroundTruth, ProposedAction, SimMinute
+from responder.types import (
+    ActionName,
+    Deploy,
+    FaultName,
+    FaultType,
+    GroundTruth,
+    ProposedAction,
+    SimMinute,
+)
 
 SERVICE: Final = "api"
 MEMORY_THRESHOLD: Final = 90.0
@@ -41,6 +49,7 @@ _SUMMARIES: Final[Mapping[Difficulty, str]] = {
 
 
 class MemoryLeak(Fault):
+    name = FaultName.MEMORY_LEAK
     fault_type = FaultType.MEMORY_LEAK
 
     def __init__(

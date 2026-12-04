@@ -24,7 +24,7 @@ from responder.incident import ModelInfo, run_incident
 from responder.llm.client import LLMClient
 from responder.llm.fake import FakeLLM
 from responder.sim.generator import generate
-from responder.types import ActionName, FaultType, ProposedAction, RunResult
+from responder.types import ActionName, FaultName, FaultType, ProposedAction, RunResult
 
 pytestmark = pytest.mark.integration
 
@@ -55,9 +55,9 @@ def test_the_golden_set_has_10_to_15_distinct_cases() -> None:
     assert 10 <= len(ids) <= 15
     assert len(set(ids)) == len(ids)
     assert {case.fault for case in GOLDEN.cases} == {
-        FaultType.BAD_CONFIG_DEPLOY,
-        FaultType.MEMORY_LEAK,
-        FaultType.MISSING_INDEX,
+        FaultName.BAD_CONFIG_DEPLOY,
+        FaultName.MEMORY_LEAK,
+        FaultName.MISSING_INDEX,
     }
     assert {case.difficulty for case in GOLDEN.cases} == {"easy", "medium"}
     assert all(case.note for case in GOLDEN.cases), "every case says what makes it hard or easy"

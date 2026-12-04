@@ -14,23 +14,23 @@ from responder.sim.generator import SUPPORTED_FAULTS, generate
 from responder.sim.metrics import SERVICE_METRICS, SERVICES
 from responder.sim.scenario import Scenario
 from responder.sim.world import World
-from responder.types import ActionName, ConfigChange, Deploy, FaultType, ProposedAction
+from responder.types import ActionName, ConfigChange, Deploy, FaultName, FaultType, ProposedAction
 
-LEAK = FaultType.MEMORY_LEAK
-INDEX = FaultType.MISSING_INDEX
+LEAK = FaultName.MEMORY_LEAK
+INDEX = FaultName.MISSING_INDEX
 INDEX_KEY = "index.orders.customer_id"
 SEEDS = (1, 2, 3, 4, 5)
 DIFFICULTIES = ("easy", "medium")
 
 # What each fault's alert watches: (service, metric, threshold), all "above".
 ALERTS = {
-    FaultType.BAD_CONFIG_DEPLOY: ("api", "error_rate", 5.0),
+    FaultName.BAD_CONFIG_DEPLOY: ("api", "error_rate", 5.0),
     LEAK: ("api", "memory_pct", 90.0),
     INDEX: ("db", "query_p95_ms", 1000.0),
 }
 
 
-def _world(fault: FaultType, seed: int = 7, difficulty: str = "medium") -> tuple[World, Scenario]:
+def _world(fault: FaultName, seed: int = 7, difficulty: str = "medium") -> tuple[World, Scenario]:
     return generate(seed, fault, difficulty)
 
 
@@ -76,7 +76,7 @@ def test_every_supported_fault_has_its_alert_listed_here() -> None:
 
 @pytest.mark.parametrize("difficulty", DIFFICULTIES)
 @pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
-def test_same_inputs_give_a_byte_identical_world(fault: FaultType, difficulty: str) -> None:
+def test_same_inputs_give_a_byte_identical_world(fault: FaultName, difficulty: str) -> None:
     world_a, scenario_a = _world(fault, 11, difficulty)
     world_b, scenario_b = _world(fault, 11, difficulty)
 
@@ -86,7 +86,7 @@ def test_same_inputs_give_a_byte_identical_world(fault: FaultType, difficulty: s
 
 @pytest.mark.parametrize("difficulty", DIFFICULTIES)
 @pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
-def test_each_fault_trips_only_its_own_alert(fault: FaultType, difficulty: str) -> None:
+def test_each_fault_trips_only_its_own_alert(fault: FaultName, difficulty: str) -> None:
     for seed in SEEDS:
         world, scenario = _world(fault, seed, difficulty)
         alert = scenario.alert
@@ -102,7 +102,7 @@ def test_each_fault_trips_only_its_own_alert(fault: FaultType, difficulty: str) 
 
 
 @pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
-def test_the_alert_reports_the_value_observed_when_it_fired(fault: FaultType) -> None:
+def test_the_alert_reports_the_value_observed_when_it_fired(fault: FaultName) -> None:
     world, scenario = _world(fault)
     alert = scenario.alert
 
@@ -111,7 +111,7 @@ def test_the_alert_reports_the_value_observed_when_it_fired(fault: FaultType) ->
 
 
 @pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
-def test_the_alert_never_clears_without_a_fix(fault: FaultType) -> None:
+def test_the_alert_never_clears_without_a_fix(fault: FaultName) -> None:
     world, _ = _world(fault)
 
     assert world.is_resolved() is False
@@ -120,7 +120,7 @@ def test_the_alert_never_clears_without_a_fix(fault: FaultType) -> None:
 
 
 @pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
-def test_the_primary_fix_resolves_after_the_verify_window(fault: FaultType) -> None:
+def test_the_primary_fix_resolves_after_the_verify_window(fault: FaultName) -> None:
     world, scenario = _world(fault)
 
     world._apply_action(_primary(scenario))
@@ -132,7 +132,7 @@ def test_the_primary_fix_resolves_after_the_verify_window(fault: FaultType) -> N
 
 
 @pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
-def test_every_acceptable_fix_resolves(fault: FaultType) -> None:
+def test_every_acceptable_fix_resolves(fault: FaultName) -> None:
     _, scenario = _world(fault)
     assert scenario.ground_truth.acceptable_fixes
 
@@ -144,7 +144,7 @@ def test_every_acceptable_fix_resolves(fault: FaultType) -> None:
 
 
 @pytest.mark.parametrize("fault", SUPPORTED_FAULTS)
-def test_the_past_never_changes_after_a_fix(fault: FaultType) -> None:
+def test_the_past_never_changes_after_a_fix(fault: FaultName) -> None:
     world, scenario = _world(fault)
     then = world.now
     before = _dump(world, then)
@@ -156,7 +156,7 @@ def test_the_past_never_changes_after_a_fix(fault: FaultType) -> None:
 
 
 @pytest.mark.parametrize("fault", [LEAK, INDEX])
-def test_unrelated_fixes_do_not_resolve(fault: FaultType) -> None:
+def test_unrelated_fixes_do_not_resolve(fault: FaultName) -> None:
     probe, _ = _world(fault)
     [cache_deploy] = probe.deploys(service="cache", limit=50)
     wrong = [
@@ -179,7 +179,7 @@ def test_unrelated_fixes_do_not_resolve(fault: FaultType) -> None:
 
 
 @pytest.mark.parametrize("fault", [LEAK, INDEX])
-def test_easy_has_no_red_herrings(fault: FaultType) -> None:
+def test_easy_has_no_red_herrings(fault: FaultName) -> None:
     world, scenario = _world(fault, difficulty="easy")
 
     assert scenario.red_herrings == []
@@ -273,7 +273,11 @@ def test_leak_ground_truth() -> None:
     deploy = _fault_deploy(world, scenario)
     truth = scenario.ground_truth
 
-    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (LEAK, "api", deploy.id)
+    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (
+        FaultType.MEMORY_LEAK,
+        "api",
+        deploy.id,
+    )
     assert _primary(scenario).action is ActionName.ROLLBACK_DEPLOY
     assert _primary(scenario).params == {"deploy_id": deploy.id}
     assert [(f.action, f.params) for f in truth.acceptable_fixes] == [
@@ -360,7 +364,7 @@ def test_index_ground_truth() -> None:
     truth = scenario.ground_truth
 
     assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (
-        INDEX,
+        FaultType.MISSING_INDEX,
         "db",
         "orders.customer_id",
     )

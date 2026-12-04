@@ -26,7 +26,7 @@ from responder.incident import ModelInfo, run_incident
 from responder.llm.client import LLMClient
 from responder.sim.generator import generate
 from responder.sim.scenario import Difficulty
-from responder.types import ActionName, FaultType, ProposedAction, RunResult
+from responder.types import ActionName, FaultName, FaultType, ProposedAction, RunResult
 
 DEFAULT_GOLDEN_PATH: Final = Path("evals/golden.yaml")
 
@@ -49,7 +49,7 @@ class ExpectedFix(_Golden):
 
 class GoldenCase(_Golden):
     seed: int = Field(ge=0)
-    fault: FaultType
+    fault: FaultName  # the incident to inject
     difficulty: Difficulty
     category: FaultType  # the expected root cause
     culprit_service: str

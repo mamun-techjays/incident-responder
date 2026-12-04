@@ -16,7 +16,7 @@ from responder.config import load_agent_config
 from responder.incident import run_incident
 from responder.observability.trace import read_trace
 from responder.sim.generator import generate
-from responder.types import FaultType, LogResult, ToolRecord
+from responder.types import FaultName, LogResult, ToolRecord
 
 pytestmark = pytest.mark.integration
 
@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "src" / "responder" / "ui" / "app.py"
 AGENT = load_agent_config(ROOT / "config" / "agent.yaml")
 TIMEOUT = 60  # the first run imports the agent graph
-SCENARIO = generate(7, FaultType.BAD_CONFIG_DEPLOY, "medium")[1]
+SCENARIO = generate(7, FaultName.BAD_CONFIG_DEPLOY, "medium")[1]
 HOSTILE = "**bold** <b>x</b> [link](http://evil.example) $x$ :red[r] <script>s</script>"
 HOSTILE_MARKERS = ("bold", "<b>", "evil", "$x$", ":red", "<script>")
 
@@ -45,7 +45,7 @@ def _app() -> AppTest:
 
 
 def _run(at: AppTest) -> AppTest:
-    at.selectbox(key="fault").select(FaultType.BAD_CONFIG_DEPLOY.value)
+    at.selectbox(key="fault").select(FaultName.BAD_CONFIG_DEPLOY.value)
     at.number_input(key="seed").set_value(7)
     at.selectbox(key="difficulty").select("medium")
     return at.button(key="run").click().run()
@@ -195,7 +195,7 @@ def _write_hostile_trace(path: Path, original_dir: Path) -> None:
     The log line (so also the claim that cites it), the deploy note, the diagnosis summary and
     the alert description all get markdown and HTML.
     """
-    world, scenario = generate(7, FaultType.BAD_CONFIG_DEPLOY, "medium")
+    world, scenario = generate(7, FaultName.BAD_CONFIG_DEPLOY, "medium")
     run = run_incident(
         world, scenario, scripted_llm(), SCRIPTED_MODEL, AGENT, trace_dir=original_dir
     )

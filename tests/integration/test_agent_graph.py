@@ -21,7 +21,7 @@ from responder.llm.fake import FakeLLM, Step, reply
 from responder.sim.generator import generate
 from responder.sim.view import WorldView
 from responder.tools.read_tools import REDACTED
-from responder.types import FaultType, Outcome
+from responder.types import FaultName, FaultType, Outcome
 
 pytestmark = pytest.mark.integration
 
@@ -29,7 +29,7 @@ SEED = 7
 BUDGET = BudgetConfig(
     max_tool_calls=12, max_llm_calls=20, max_tokens=60_000, max_fix_attempts=2, max_cost_usd=0.5
 )
-SCENARIO = generate(SEED, FaultType.BAD_CONFIG_DEPLOY, "medium")[1]
+SCENARIO = generate(SEED, FaultName.BAD_CONFIG_DEPLOY, "medium")[1]
 ALERT = SCENARIO.alert
 CULPRIT = SCENARIO.ground_truth.culprit_ref or ""
 START = ALERT.fired_at - 30
@@ -122,7 +122,7 @@ def cited_diagnosis(request: LLMRequest) -> LLMResponse:
 
 
 def _run(script: list[Step], budget: BudgetConfig = BUDGET) -> tuple[AgentState, FakeLLM]:
-    world, _ = generate(SEED, FaultType.BAD_CONFIG_DEPLOY, "medium")
+    world, _ = generate(SEED, FaultName.BAD_CONFIG_DEPLOY, "medium")
     llm = FakeLLM(script)
     return run_agent(ALERT, make_deps(llm, WorldView(world), budget)), llm
 

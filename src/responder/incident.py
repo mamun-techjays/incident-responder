@@ -85,7 +85,8 @@ def run_incident(
             {
                 "scenario_id": scenario.id,
                 "seed": scenario.seed,
-                "fault": scenario.fault_type.value,
+                "fault": scenario.fault.value,
+                "category": scenario.fault_type.value,
                 "difficulty": scenario.difficulty,
                 "alert": scenario.alert.model_dump(mode="json"),
                 "model": {

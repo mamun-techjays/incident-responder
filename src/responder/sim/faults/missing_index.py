@@ -29,6 +29,7 @@ from responder.types import (
     ActionName,
     ConfigChange,
     Deploy,
+    FaultName,
     FaultType,
     GroundTruth,
     ProposedAction,
@@ -52,6 +53,7 @@ _SUMMARIES: Final[Mapping[Difficulty, str]] = {
 
 
 class MissingIndex(Fault):
+    name = FaultName.MISSING_INDEX
     fault_type = FaultType.MISSING_INDEX
 
     def __init__(

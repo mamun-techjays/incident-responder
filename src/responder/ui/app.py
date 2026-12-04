@@ -27,7 +27,7 @@ from responder.incident import run_incident
 from responder.observability.trace import MemorySink, TraceEvent, is_valid_run_id, read_trace
 from responder.settings import model_aliases, offline, open_model, trace_dir
 from responder.sim.generator import SUPPORTED_DIFFICULTIES, SUPPORTED_FAULTS, generate
-from responder.types import FaultType
+from responder.types import FaultName
 from responder.ui.view_model import (
     ChartView,
     DiagnosisView,
@@ -54,7 +54,7 @@ _CHART_NOTE: Final = (
 
 @dataclass(frozen=True, slots=True)
 class _RunForm:
-    fault: FaultType
+    fault: FaultName
     seed: int
     difficulty: str
     alias: str

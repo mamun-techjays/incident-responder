@@ -21,6 +21,7 @@ from responder.types import (
     ActionName,
     Diagnosis,
     Evidence,
+    FaultName,
     FaultType,
     ProposedAction,
     ToolFailure,
@@ -33,7 +34,7 @@ BUDGET = load_agent_config(Path(__file__).resolve().parents[2] / "config" / "age
 
 
 def _run(
-    llm: FakeLLM, *, fault: FaultType = FaultType.BAD_CONFIG_DEPLOY, max_steps: int = 8
+    llm: FakeLLM, *, fault: FaultName = FaultName.BAD_CONFIG_DEPLOY, max_steps: int = 8
 ) -> RawLoopResult:
     world, scenario = generate(7, fault, "medium")
     return run_raw_loop(llm, WorldView(world), scenario.alert, BUDGET, max_steps=max_steps)
@@ -58,7 +59,7 @@ def _diagnosis(evidence_id: str, ref: str) -> LLMResponse:
 
 
 @pytest.mark.parametrize("fault", SUPPORTED_FAULTS, ids=lambda f: f.value)
-def test_the_scripted_model_diagnoses_each_supported_fault(fault: FaultType) -> None:
+def test_the_scripted_model_diagnoses_each_supported_fault(fault: FaultName) -> None:
     truth = generate(7, fault, "medium")[1].ground_truth
 
     result = _run(scripted_llm(), fault=fault)
@@ -106,7 +107,7 @@ def _check_and_diagnose(request: LLMRequest) -> LLMResponse:
 
 
 def _newest_deploy_id() -> str:
-    world = generate(7, FaultType.BAD_CONFIG_DEPLOY, "medium")[0]
+    world = generate(7, FaultName.BAD_CONFIG_DEPLOY, "medium")[0]
     return world.deploys(service="api", limit=1)[0].id
 
 

@@ -16,12 +16,12 @@ from responder.evals.golden import load_golden_set
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import read_trace
 from responder.sim.generator import generate
-from responder.types import FaultType
+from responder.types import FaultName
 
 pytestmark = pytest.mark.integration
 
 RUN = ["run", "--seed", "7", "--fault", "bad_config_deploy", "--difficulty", "medium"]
-SCENARIO = generate(7, FaultType.BAD_CONFIG_DEPLOY, "medium")[1]
+SCENARIO = generate(7, FaultName.BAD_CONFIG_DEPLOY, "medium")[1]
 CULPRIT = SCENARIO.ground_truth.culprit_ref or ""
 
 

@@ -1,7 +1,8 @@
-"""Scenario generation (SPEC §3.4): `generate(seed, fault_type, difficulty)` -> world + scenario.
+"""Scenario generation (SPEC §3.4): `generate(seed, fault, difficulty)` -> world + scenario.
 
-Supported so far: `bad_config_deploy`, `memory_leak` and `missing_index` at `easy` and `medium`,
-kind `standard`. Anything else raises `SimError` rather than producing a half-built scenario.
+`fault` names the incident to inject (`FaultName`). A `FaultType` with the same value is accepted
+too, so older callers keep working. Supported: the faults in `SUPPORTED_FAULTS`, at `easy` and
+`medium`, kind `standard`. Anything else raises `SimError` rather than a half-built scenario.
 """
 
 from collections.abc import Callable, Mapping
@@ -32,20 +33,20 @@ from responder.sim.state import (
     make_deploy_id,
 )
 from responder.sim.world import World
-from responder.types import Alert, ConfigChange, Deploy, FaultType
+from responder.types import Alert, ConfigChange, Deploy, FaultName, FaultType
 
 FaultFactory = Callable[[int, Difficulty, Mapping[str, ServiceState]], Fault]
 
-_FAULTS: Final[Mapping[FaultType, FaultFactory]] = {
-    FaultType.BAD_CONFIG_DEPLOY: BadConfigDeploy,
-    FaultType.MEMORY_LEAK: MemoryLeak,
-    FaultType.MISSING_INDEX: MissingIndex,
+_FAULTS: Final[Mapping[FaultName, FaultFactory]] = {
+    FaultName.BAD_CONFIG_DEPLOY: BadConfigDeploy,
+    FaultName.MEMORY_LEAK: MemoryLeak,
+    FaultName.MISSING_INDEX: MissingIndex,
 }
 
 # Red herrings that mimic one fault's symptoms, added to the common ones at `medium` and above.
-_LOOKALIKES: Final[Mapping[FaultType, Callable[[int], Distractor]]] = {
-    FaultType.MEMORY_LEAK: CacheMemoryHigh,
-    FaultType.MISSING_INDEX: ReportsSlowQuery,
+_LOOKALIKES: Final[Mapping[FaultName, Callable[[int], Distractor]]] = {
+    FaultName.MEMORY_LEAK: CacheMemoryHigh,
+    FaultName.MISSING_INDEX: ReportsSlowQuery,
 }
 
 _DB_INDEXES: Final = (
@@ -58,7 +59,7 @@ _DB_INDEXES: Final = (
 
 _JITTER: Final[Mapping[Difficulty, float]] = {"easy": 0.05, "medium": 0.12}
 
-SUPPORTED_FAULTS: Final[tuple[FaultType, ...]] = tuple(_FAULTS)
+SUPPORTED_FAULTS: Final[tuple[FaultName, ...]] = tuple(_FAULTS)
 SUPPORTED_DIFFICULTIES: Final[tuple[Difficulty, ...]] = tuple(_JITTER)
 
 _SECRET_KEYS: Final[Mapping[str, tuple[str, ...]]] = {
@@ -104,24 +105,25 @@ def initial_services() -> dict[str, ServiceState]:
 
 
 def generate(
-    seed: int, fault_type: FaultType, difficulty: str, kind: str = "standard"
+    seed: int, fault: FaultName | FaultType, difficulty: str, kind: str = "standard"
 ) -> tuple[World, Scenario]:
     level = _supported_difficulty(difficulty)
     if kind != "standard":
         raise SimError(f"scenario kind {kind!r} is not supported yet")
-    factory = _FAULTS.get(fault_type)
+    name = _fault_name(fault)
+    factory = _FAULTS.get(name)
     if factory is None:
-        raise SimError(f"fault {fault_type.value!r} is not supported yet")
+        raise SimError(f"fault {name.value!r} is not supported yet")
 
     services = initial_services()
-    fault = factory(seed, level, services)
-    distractors = _distractors(seed, level, fault_type)
-    rule = fault.alert_rule
+    injected = factory(seed, level, services)
+    distractors = _distractors(seed, level, name)
+    rule = injected.alert_rule
     world = World(
         seed=seed,
         services=services,
-        deploys=[*_background_deploys(seed, level, services), *fault.injected_deploys()],
-        faults=[fault],
+        deploys=[*_background_deploys(seed, level, services), *injected.injected_deploys()],
+        faults=[injected],
         secrets=_secrets(seed),
         distractors=distractors,
         now=rule.fires_at,
@@ -140,16 +142,24 @@ def generate(
         description=rule.description,
     )
     scenario = Scenario(
-        id=f"{fault_type.value}-{level}-s{seed}",
+        id=f"{name.value}-{level}-s{seed}",
         seed=seed,
-        fault_type=fault_type,
+        fault=name,
+        fault_type=injected.fault_type,
         difficulty=level,
         kind="standard",
         alert=alert,
-        ground_truth=fault.ground_truth(),
+        ground_truth=injected.ground_truth(),
         red_herrings=[d.description for d in distractors],
     )
     return world, scenario
+
+
+def _fault_name(fault: FaultName | FaultType) -> FaultName:
+    try:
+        return FaultName(fault.value)
+    except ValueError:
+        raise SimError(f"{fault.value!r} names a category, not a fault to inject") from None
 
 
 def _supported_difficulty(value: str) -> Difficulty:
@@ -160,11 +170,11 @@ def _supported_difficulty(value: str) -> Difficulty:
     raise SimError(f"difficulty {value!r} is not supported yet (use {supported})")
 
 
-def _distractors(seed: int, difficulty: Difficulty, fault_type: FaultType) -> list[Distractor]:
+def _distractors(seed: int, difficulty: Difficulty, fault: FaultName) -> list[Distractor]:
     if difficulty == "easy":
         return []
     common: list[Distractor] = [DiskUsageWarning(seed), CacheRetries(seed)]
-    lookalike = _LOOKALIKES.get(fault_type)
+    lookalike = _LOOKALIKES.get(fault)
     return common if lookalike is None else [*common, lookalike(seed)]
 
 

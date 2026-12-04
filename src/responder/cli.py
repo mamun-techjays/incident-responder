@@ -38,7 +38,7 @@ from responder.sim.generator import SUPPORTED_DIFFICULTIES, SUPPORTED_FAULTS, ge
 from responder.sim.scenario import Difficulty, Scenario
 from responder.sim.view import WorldView
 from responder.sim.world import World
-from responder.types import Alert, Diagnosis, FaultType, Outcome, RunResult, ToolRecord
+from responder.types import Alert, Diagnosis, FaultName, Outcome, RunResult, ToolRecord
 
 EXIT_FAILED: Final = 1
 EXIT_USAGE: Final = 2
@@ -63,7 +63,7 @@ class Approve(StrEnum):
 
 
 SeedOption = Annotated[int, typer.Option(help="Scenario seed.")]
-FaultOption = Annotated[FaultType, typer.Option(help="Fault to inject.")]
+FaultOption = Annotated[FaultName, typer.Option(help="Fault to inject.")]
 DifficultyOption = Annotated[str, typer.Option(help="easy or medium.")]
 ModelOption = Annotated[
     str | None, typer.Option(help="Model alias in config/models.yaml (default: its default).")
@@ -92,10 +92,9 @@ def main(
 def sim_list() -> None:
     """Faults and difficulties the simulator knows."""
     typer.echo("Faults:")
-    for fault in FaultType:
-        if fault is not FaultType.UNKNOWN:
-            status = "supported" if fault in SUPPORTED_FAULTS else "planned"
-            typer.echo(f"  {fault.value:<20} {status}")
+    for fault in FaultName:
+        status = "supported" if fault in SUPPORTED_FAULTS else "planned"
+        typer.echo(f"  {fault.value:<20} {status}")
     planned = [d for d in get_args(Difficulty) if d not in SUPPORTED_DIFFICULTIES]
     typer.echo(
         f"Difficulties: {', '.join(SUPPORTED_DIFFICULTIES)}"
@@ -220,7 +219,7 @@ def _model(alias: str | None) -> tuple[LLMClient, ModelInfo]:
     return open_model(alias)
 
 
-def _generate(seed: int, fault: FaultType, difficulty: str) -> tuple[World, Scenario]:
+def _generate(seed: int, fault: FaultName, difficulty: str) -> tuple[World, Scenario]:
     try:
         return generate(seed, fault, difficulty)
     except SimError as exc:

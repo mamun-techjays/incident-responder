@@ -12,7 +12,7 @@ from typing import ClassVar, Literal, Protocol
 from responder.errors import SimError
 from responder.sim.effects import Effects, StateView
 from responder.sim.state import DeployRecord, SimModel
-from responder.types import FaultType, GroundTruth, MetricSeries, SimMinute
+from responder.types import FaultName, FaultType, GroundTruth, MetricSeries, SimMinute
 
 Comparator = Literal["above", "below"]
 
@@ -44,7 +44,8 @@ class ObservedWorld(Protocol):
 
 
 class Fault(ABC):
-    fault_type: ClassVar[FaultType]
+    name: ClassVar[FaultName]  # the incident, as selected
+    fault_type: ClassVar[FaultType]  # its root-cause category, as the agent must answer
 
     @property
     @abstractmethod
