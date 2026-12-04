@@ -19,6 +19,7 @@ from responder.sim.distractors import (
 from responder.sim.faults.bad_config_deploy import BadConfigDeploy
 from responder.sim.faults.base import Fault
 from responder.sim.faults.disk_full import DiskFull
+from responder.sim.faults.expired_cert import ExpiredCert
 from responder.sim.faults.memory_leak import MemoryLeak
 from responder.sim.faults.missing_index import MissingIndex
 from responder.sim.rng import derive_rng
@@ -43,6 +44,7 @@ _FAULTS: Final[Mapping[FaultName, FaultFactory]] = {
     FaultName.MEMORY_LEAK: MemoryLeak,
     FaultName.MISSING_INDEX: MissingIndex,
     FaultName.DISK_FULL: DiskFull,
+    FaultName.EXPIRED_CERT: ExpiredCert,
 }
 
 # Red herrings that mimic one fault's symptoms, added to the common ones at `medium` and above.

@@ -15,7 +15,7 @@ from responder.config import BudgetConfig, load_agent_config
 from responder.evals.golden import load_golden_set
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import read_trace
-from responder.sim.generator import generate
+from responder.sim.generator import SUPPORTED_FAULTS, generate
 from responder.types import FaultName
 
 pytestmark = pytest.mark.integration
@@ -49,9 +49,9 @@ def test_sim_list_shows_faults_and_difficulties(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert "bad_config_deploy" in result.output
     lines = result.output.splitlines()
-    for fault in ("bad_config_deploy", "memory_leak", "missing_index"):
-        assert any(fault in line and "supported" in line for line in lines), fault
-    assert any("expired_cert" in line and "planned" in line for line in lines)
+    for fault in FaultName:
+        status = "supported" if fault in SUPPORTED_FAULTS else "planned"
+        assert any(line.split() == [fault.value, status] for line in lines), fault
     assert "easy" in result.output and "medium" in result.output
 
 
@@ -89,6 +89,7 @@ def test_run_prints_a_cited_diagnosis_and_writes_a_trace(tmp_path: Path) -> None
 # Each incident added for the demo, run offline: (fault, the diagnosis line, the proposed fix).
 NEW_INCIDENTS = [
     ("disk_full", "disk_full in db", 'free_disk {"service": "db"}'),
+    ("expired_cert", "expired_cert in queue", 'renew_cert {"service": "queue"}'),
 ]
 
 

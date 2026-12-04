@@ -8,7 +8,8 @@ request is answered from what the conversation already holds:
    for an error_rate alert, WARN and above otherwise.
 3. Stop investigating.
 4. Diagnose. First from what the logs say outright:
-   - "No space left on device": `disk_full` in the service that logged it, free its disk.
+   - "No space left on device": `disk_full` in the service that logged it, free its disk;
+   - "certificate has expired" in the alerting service's own logs: `expired_cert` there, renew it.
    Then from the newest deploy:
    - it dropped an index (a removed `index.<table>.<column>` key): `missing_index`, recreate it;
    - it changed other config: `bad_config_deploy`, roll it back;
@@ -213,6 +214,19 @@ def _cause_in_logs(alert: Alert, lines: list[LogLine]) -> _Cause | None:
             rationale=f"Free disk space on {full.service} so writes succeed again.",
         )
         return _Cause(FaultType.DISK_FULL, full.service, summary, fix, line=full)
+    own = [line for line in lines if line.service == alert.service]
+    expired = _last_with(own, "certificate has expired")
+    if expired is not None:
+        summary = (
+            f"{alert.service}'s TLS certificate has expired: from minute {expired.ts} its logs say "
+            f"'{expired.message[:120]}', and {alert.metric} rose above {alert.threshold:g}."
+        )
+        fix = ProposedAction(
+            action=ActionName.RENEW_CERT,
+            params={"service": alert.service},
+            rationale=f"Renew the expired TLS certificate on {alert.service}.",
+        )
+        return _Cause(FaultType.EXPIRED_CERT, alert.service, summary, fix, line=expired)
     return None
 
 

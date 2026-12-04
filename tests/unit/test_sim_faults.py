@@ -21,6 +21,7 @@ LEAK = FaultName.MEMORY_LEAK
 INDEX = FaultName.MISSING_INDEX
 INDEX_KEY = "index.orders.customer_id"
 DISK = FaultName.DISK_FULL
+CERT = FaultName.EXPIRED_CERT
 SEEDS = (1, 2, 3, 4, 5)
 DIFFICULTIES = ("easy", "medium")
 
@@ -32,6 +33,7 @@ ALERTS: dict[FaultName, tuple[str, str, float]] = {
     LEAK: ("api", "memory_pct", 90.0),
     INDEX: ("db", "query_p95_ms", 1000.0),
     FaultName.DISK_FULL: ("db", "disk_pct", 95.0),
+    FaultName.EXPIRED_CERT: ("queue", "error_rate", 5.0),
 }
 
 
@@ -545,6 +547,74 @@ def test_disk_full_wrong_fixes_do_not_resolve() -> None:
     ]
     for fix in wrong:
         world, _ = _world(DISK)
+        world._apply_action(fix)
+        world.advance(10)
+        assert world.is_resolved() is False, fix
+
+
+# --- expired_cert -----------------------------------------------------------------------------
+
+
+def _expiry(scenario: Scenario) -> int:
+    return scenario.alert.fired_at - 3
+
+
+def test_cert_counts_down_to_zero_then_handshakes_fail() -> None:
+    world, scenario = _world(CERT)
+    expiry = _expiry(scenario)
+
+    days = _values(world, "queue", "cert_days_left", 0, world.now)
+    assert 0.1 < days[0] < 0.25  # a few hours left when the timeline starts
+    assert all(later <= earlier for earlier, later in pairwise(days))
+    assert days[expiry - 1] > 0 and set(days[expiry:]) == {0.0}
+    assert world.deploys(service="queue", limit=50)[0].ts < expiry - 30  # no deploy near it
+
+    before = world.logs("queue", 0, expiry - 1, level="ERROR", limit=10).lines
+    after = world.logs("queue", expiry, world.now, level="ERROR", limit=100).lines
+    assert before == []
+    assert after
+    assert all("TLS handshake failed: certificate has expired" in e.message for e in after)
+    api = world.logs("api", expiry, world.now, level="ERROR", limit=100).lines
+    assert any(e.message == "publish to queue failed: x509: certificate has expired" for e in api)
+
+
+def test_expired_cert_ground_truth() -> None:
+    _, scenario = _world(CERT)
+    truth = scenario.ground_truth
+
+    assert (truth.fault_type, truth.culprit_service, truth.culprit_ref) == (
+        FaultType.EXPIRED_CERT,
+        "queue",
+        "tls certificate",
+    )
+    assert (_primary(scenario).action, _primary(scenario).params) == (
+        ActionName.RENEW_CERT,
+        {"service": "queue"},
+    )
+    assert truth.acceptable_fixes == []
+
+
+def test_renewing_the_cert_restores_it_and_stops_the_errors() -> None:
+    world, scenario = _world(CERT)
+    renewed_from = world.now + 1
+
+    world._apply_action(_primary(scenario))
+    world.advance(10)
+
+    assert min(_values(world, "queue", "cert_days_left", renewed_from, world.now)) > 89
+    assert world.logs("queue", renewed_from, world.now, level="ERROR", limit=10).lines == []
+
+
+def test_rolling_back_the_queue_deploy_does_not_resolve() -> None:
+    probe, _ = _world(CERT)
+    [queue_deploy] = probe.deploys(service="queue", limit=50)  # the obvious suspect is innocent
+    wrong = [
+        _action(ActionName.ROLLBACK_DEPLOY, deploy_id=queue_deploy.id),
+        _action(ActionName.RESTART_SERVICE, service="queue"),
+        _action(ActionName.RENEW_CERT, service="api"),
+    ]
+    for fix in wrong:
+        world, _ = _world(CERT)
         world._apply_action(fix)
         world.advance(10)
         assert world.is_resolved() is False, fix

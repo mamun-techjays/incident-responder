@@ -1,4 +1,4 @@
-# Golden set: 14 fixed incidents, each with its expected answer written down by hand.
+# Golden set: 15 fixed incidents, each with its expected answer written down by hand.
 #
 #   uv run responder golden --model primary    # a real model (about $0.01-0.04 per case)
 #   RESPONDER_LLM=fake uv run responder golden  # the offline scripted model, free
@@ -167,3 +167,16 @@ cases:
       db disk climbs from 50% to 100% over about 90 minutes, with rising "disk usage at N%" WARNs,
       then "No space left on device" errors from minute 270. The newest deploy (queue d-3bc504,
       minute 161) is innocent, and no rollback or restart frees space.
+
+  # expired_cert: the queue's TLS certificate expires; no deploy is involved.
+  - seed: 21
+    fault: expired_cert
+    difficulty: medium
+    category: expired_cert
+    culprit_service: queue
+    fixes:
+      - {action: renew_cert, params: {service: queue}}
+    note: >-
+      queue cert_days_left counts down to 0 at minute 263, then every handshake fails with
+      "certificate has expired". The queue's own deploy (d-3bc504, minute 161) is the obvious
+      suspect and is innocent. Decoys: db disk at 70%, cache retry WARNs.
