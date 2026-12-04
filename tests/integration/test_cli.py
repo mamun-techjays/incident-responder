@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 from responder import cli, settings
 from responder.cli import app, printable
 from responder.config import BudgetConfig, load_agent_config
+from responder.evals.golden import load_golden_set
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import read_trace
 from responder.sim.generator import generate
@@ -145,3 +146,83 @@ def test_a_budget_stop_exits_3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 def test_untrusted_text_is_printed_without_control_characters() -> None:
     assert printable("ok\x1b[31m red\x07\nnext\tcol\x9b") == "ok?[31m red? next col?"
+
+
+# --- golden -----------------------------------------------------------------------------------
+
+
+def test_golden_runs_every_case_and_exits_0_when_all_pass(tmp_path: Path) -> None:
+    cases = len(load_golden_set().cases)
+
+    result = _invoke(tmp_path, "golden")
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count("PASS ") == cases
+    assert f"{cases}/{cases} passed" in result.output
+    assert len(_trace_files(tmp_path / "traces")) == cases
+
+
+def test_golden_exits_1_and_says_why_when_a_case_fails(tmp_path: Path) -> None:
+    wrong = tmp_path / "wrong.yaml"
+    wrong.write_text(
+        "version: 1\ncases:\n"
+        "  - {seed: 7, fault: bad_config_deploy, difficulty: medium, category: memory_leak,"
+        " culprit_service: api, note: a deliberately wrong answer,"
+        " fixes: [{action: restart_service, params: {service: api}}]}\n"
+    )
+
+    result = _invoke(tmp_path, "golden", "--file", str(wrong))
+
+    assert result.exit_code == 1, result.output
+    assert "FAIL bad_config_deploy-medium-s7" in result.output
+    assert "category: expected memory_leak, got bad_config_deploy" in result.output
+    assert "fix: rollback_deploy" in result.output
+    assert "0/1 passed" in result.output
+
+
+def test_golden_stops_with_exit_2_on_a_model_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model-call error is exit 2, as for `run`, never 13 failed cases and exit 1."""
+    monkeypatch.setattr(settings, "scripted_llm", lambda: FakeLLM([], alias="fake"))
+
+    result = _invoke(tmp_path, "golden")
+
+    assert result.exit_code == 2
+    assert "error:" in result.output and "exhausted" in result.output
+    assert "FAIL" not in result.output and "Traceback" not in result.output
+
+
+def test_golden_with_a_missing_file_is_a_usage_error(tmp_path: Path) -> None:
+    result = _invoke(tmp_path, "golden", "--file", str(tmp_path / "missing.yaml"))
+
+    assert result.exit_code == 2
+    assert "not found" in result.output
+
+
+# --- raw-loop ---------------------------------------------------------------------------------
+
+RAW = ["raw-loop", "--seed", "7", "--fault", "bad_config_deploy"]
+
+
+def test_raw_loop_prints_each_step_and_the_diagnosis(tmp_path: Path) -> None:
+    result = _invoke(tmp_path, *RAW)
+
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert "Step 1: 3 tool calls" in out
+    assert 'tc_1 get_metrics {"service":"api"' in out
+    assert "Step 3: no tool call, investigation done" in out
+    assert "Diagnosis: bad_config_deploy in api" in out
+    assert "Stopped: diagnosed" in out
+    assert _trace_files(tmp_path / "traces") == []  # the spike keeps no trace
+
+
+def test_raw_loop_stops_at_max_steps(tmp_path: Path) -> None:
+    result = _invoke(tmp_path, *RAW, "--max-steps", "1")
+
+    assert result.exit_code == 0, result.output
+    assert "Step 1: 3 tool calls" in result.output
+    assert "Step 2" not in result.output
+    assert "Stopped: max_steps" in result.output
+    assert "Diagnosis:" not in result.output

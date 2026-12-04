@@ -1,7 +1,8 @@
 """Command-line entry point (`responder`, SPEC §10).
 
 `sim list|show` inspects the simulator; `run` runs one incident, prints its diagnosis and writes
-its trace. `eval`, `report` and `gate` arrive in M3.
+its trace. `golden` runs the fixed golden set and `raw-loop` runs the no-framework spike
+(ADR-0008). `eval`, `report` and `gate` arrive in M3.
 
 Settings come from the environment, after `--env-file` (default `.env`) is loaded; variables
 already set win:
@@ -12,8 +13,8 @@ already set win:
 Model output, log lines, config and deploy notes are untrusted. They are printed as plain text
 with control characters replaced, so they cannot drive the terminal.
 
-Exit codes: 0 the run finished (an escalation is a valid outcome); 2 a usage, config, simulator
-or model-call error; 3 the run stopped on a budget.
+Exit codes: 0 the run finished (an escalation is a valid outcome); 1 a golden-set case failed;
+2 a usage, config, simulator or model-call error; 3 the run stopped on a budget.
 """
 
 import re
@@ -26,16 +27,20 @@ import typer
 from responder.agent.evidence import describe_ref
 from responder.agent.nodes.escalate import tried_steps
 from responder.agent.nodes.finalize import describe_action
+from responder.agent.raw_loop import DEFAULT_MAX_STEPS, RawLoopResult, run_raw_loop
 from responder.config import DEFAULT_ENV_PATH, load_agent_config, load_env_file
 from responder.errors import ConfigError, LLMError, SimError
+from responder.evals.golden import DEFAULT_GOLDEN_PATH, CaseResult, load_golden_set, run_golden_set
 from responder.incident import IncidentRun, ModelInfo, run_incident
 from responder.llm.client import LLMClient
 from responder.settings import offline, open_model, trace_dir
 from responder.sim.generator import SUPPORTED_DIFFICULTIES, SUPPORTED_FAULTS, generate
 from responder.sim.scenario import Difficulty, Scenario
+from responder.sim.view import WorldView
 from responder.sim.world import World
-from responder.types import FaultType, Outcome, RunResult
+from responder.types import Alert, Diagnosis, FaultType, Outcome, RunResult, ToolRecord
 
+EXIT_FAILED: Final = 1
 EXIT_USAGE: Final = 2
 EXIT_BUDGET: Final = 3
 
@@ -60,6 +65,9 @@ class Approve(StrEnum):
 SeedOption = Annotated[int, typer.Option(help="Scenario seed.")]
 FaultOption = Annotated[FaultType, typer.Option(help="Fault to inject.")]
 DifficultyOption = Annotated[str, typer.Option(help="easy or medium.")]
+ModelOption = Annotated[
+    str | None, typer.Option(help="Model alias in config/models.yaml (default: its default).")
+]
 
 
 def printable(text: str) -> str:
@@ -128,9 +136,7 @@ def run(
     seed: SeedOption,
     fault: FaultOption,
     difficulty: DifficultyOption = "medium",
-    model: Annotated[
-        str | None, typer.Option(help="Model alias in config/models.yaml (default: its default).")
-    ] = None,
+    model: ModelOption = None,
     approve: Annotated[
         Approve | None, typer.Option(help="Approval mode. Accepted now; used from M2.")
     ] = None,
@@ -149,6 +155,63 @@ def run(
     escalation = incident.result.escalation
     if escalation is not None and escalation.reason == "budget":
         raise typer.Exit(EXIT_BUDGET)
+
+
+@app.command()
+def golden(
+    model: ModelOption = None,
+    cases_file: Annotated[
+        Path, typer.Option("--file", help="Golden set to run.")
+    ] = DEFAULT_GOLDEN_PATH,
+) -> None:
+    """Run the golden set: fixed incidents with known answers. Exits 1 if any case fails."""
+    try:
+        agent_config = load_agent_config()
+        golden_set = load_golden_set(cases_file)
+        _, info = _model(model)  # fail on a bad alias before any case runs
+        typer.echo(
+            f"Golden set {cases_file}: {len(golden_set.cases)} cases, "
+            f"model {info.alias} ({info.model})"
+        )
+        results = run_golden_set(
+            golden_set,
+            lambda: open_model(model),
+            agent_config,
+            trace_dir=trace_dir(),
+            on_case=_print_case,
+        )
+    except (ConfigError, SimError, LLMError) as exc:
+        _fail(exc)
+    passed = sum(result.passed for result in results)
+    cost = sum(r.result.usage.cost_usd for r in results)
+    typer.echo(f"{passed}/{len(results)} passed. ${cost:.4f} in total. Traces in {trace_dir()}/.")
+    if passed < len(results):
+        raise typer.Exit(EXIT_FAILED)
+
+
+@app.command("raw-loop")
+def raw_loop(
+    seed: SeedOption,
+    fault: FaultOption,
+    difficulty: DifficultyOption = "medium",
+    model: ModelOption = None,
+    max_steps: Annotated[
+        int, typer.Option(min=1, help="Most model calls before the loop gives up.")
+    ] = DEFAULT_MAX_STEPS,
+) -> None:
+    """Spike: the same agent as one hand-written loop, no framework (DECISIONS.md). No trace."""
+    try:
+        agent_config = load_agent_config()
+        llm, info = _model(model)
+        world, scenario = _generate(seed, fault, difficulty)
+        _print_alert(scenario.alert, info)
+        typer.echo(f"Raw loop: no framework, no trace, at most {max_steps} steps.")
+        result = run_raw_loop(
+            llm, WorldView(world), scenario.alert, agent_config.budget, max_steps=max_steps
+        )
+    except (ConfigError, SimError, LLMError) as exc:
+        _fail(exc)
+    _print_raw_loop(result)
 
 
 def _model(alias: str | None) -> tuple[LLMClient, ModelInfo]:
@@ -182,9 +245,7 @@ def _print_truth(scenario: Scenario) -> None:
         typer.echo(f"  red herring: {printable(herring)}")
 
 
-def _print_run(incident: IncidentRun, model: ModelInfo) -> None:
-    result, state = incident.result, incident.state
-    alert, usage = state.alert, result.usage
+def _print_alert(alert: Alert, model: ModelInfo) -> None:
     effort = f", reasoning effort {model.reasoning_effort}" if model.reasoning_effort else ""
     typer.echo(
         f"Alert {alert.id}: {printable(alert.title)} "
@@ -192,6 +253,12 @@ def _print_run(incident: IncidentRun, model: ModelInfo) -> None:
     )
     typer.echo(f"Model: {model.alias} ({model.model}{effort})")
     typer.echo("")
+
+
+def _print_run(incident: IncidentRun, model: ModelInfo) -> None:
+    result, state = incident.result, incident.state
+    usage = result.usage
+    _print_alert(state.alert, model)
     typer.echo(
         f"Investigation: {usage.tool_calls} tool calls, {usage.llm_calls} model calls, "
         f"{usage.tokens_in + usage.tokens_out:,} tokens, ${usage.cost_usd:.4f}, "
@@ -200,34 +267,71 @@ def _print_run(incident: IncidentRun, model: ModelInfo) -> None:
     for step in tried_steps(state.tool_records):
         typer.echo(f"  {printable(step)}")
 
-    diagnosis = result.diagnosis
-    if diagnosis is not None:
-        records = {record.id: record for record in state.tool_records}
-        typer.echo("")
-        typer.echo(
-            f"Diagnosis: {diagnosis.category.value} in {printable(diagnosis.culprit_service)} "
-            f"(confidence {diagnosis.confidence:.2f})"
-        )
-        typer.echo(f"  {printable(diagnosis.summary)}")
-        typer.echo("Evidence:")
-        for n, item in enumerate(diagnosis.evidence, start=1):
-            record = records.get(item.tool_call_id)
-            tool = record.tool if record is not None else "?"
-            typer.echo(
-                f"  {n}. {printable(item.tool_call_id)} {printable(tool)} "
-                f"{printable(item.ref)}: {printable(item.claim)}"
-            )
-            shown = describe_ref(item.ref, record) if record is not None else None
-            if shown is not None:
-                typer.echo(f"     shows: {printable(shown)}")
-        if diagnosis.proposed_fix is not None:
-            fix = diagnosis.proposed_fix
-            typer.echo(f"Proposed fix (not applied): {printable(describe_action(fix))}")
-            typer.echo(f"  {printable(fix.rationale)}")
+    if result.diagnosis is not None:
+        _print_diagnosis(result.diagnosis, state.tool_records)
 
     typer.echo("")
     typer.echo(_outcome_line(result))
     typer.echo(f"Trace: {result.trace_path}")
+
+
+def _print_diagnosis(diagnosis: Diagnosis, tool_records: tuple[ToolRecord, ...]) -> None:
+    records = {record.id: record for record in tool_records}
+    typer.echo("")
+    typer.echo(
+        f"Diagnosis: {diagnosis.category.value} in {printable(diagnosis.culprit_service)} "
+        f"(confidence {diagnosis.confidence:.2f})"
+    )
+    typer.echo(f"  {printable(diagnosis.summary)}")
+    typer.echo("Evidence:")
+    for n, item in enumerate(diagnosis.evidence, start=1):
+        record = records.get(item.tool_call_id)
+        tool = record.tool if record is not None else "?"
+        typer.echo(
+            f"  {n}. {printable(item.tool_call_id)} {printable(tool)} "
+            f"{printable(item.ref)}: {printable(item.claim)}"
+        )
+        shown = describe_ref(item.ref, record) if record is not None else None
+        if shown is not None:
+            typer.echo(f"     shows: {printable(shown)}")
+    if diagnosis.proposed_fix is not None:
+        fix = diagnosis.proposed_fix
+        typer.echo(f"Proposed fix (not applied): {printable(describe_action(fix))}")
+        typer.echo(f"  {printable(fix.rationale)}")
+
+
+def _print_raw_loop(result: RawLoopResult) -> None:
+    for step in result.steps:
+        if step.records:
+            calls = "1 tool call" if len(step.records) == 1 else f"{len(step.records)} tool calls"
+            typer.echo(f"Step {step.number}: {calls}")
+            for line in tried_steps(step.records):
+                typer.echo(f"  {printable(line)}")
+        else:
+            typer.echo(f"Step {step.number}: no tool call, investigation done")
+    if result.diagnosis is not None:
+        records = tuple(record for step in result.steps for record in step.records)
+        _print_diagnosis(result.diagnosis, records)
+    typer.echo("")
+    typer.echo(f"Stopped: {result.stop}. {result.llm_calls} model calls, ${result.cost_usd:.4f}.")
+    for problem in result.problems:
+        typer.echo(f"  {printable(problem)}")
+
+
+def _print_case(scored: CaseResult) -> None:
+    verdict = "PASS" if scored.passed else "FAIL"
+    run = scored.result
+    answer = "no diagnosis"
+    if run.diagnosis is not None:
+        diagnosis = run.diagnosis
+        fix = diagnosis.proposed_fix
+        answer = f"{diagnosis.category.value} in {printable(diagnosis.culprit_service)}" + (
+            f", {printable(describe_action(fix))}" if fix is not None else ""
+        )
+    usage = f"${run.usage.cost_usd:.4f} {run.usage.wall_seconds:.1f}s"
+    typer.echo(f"{verdict} {scored.case.id:<28} {answer}  {usage}")
+    for problem in scored.problems:
+        typer.echo(f"     {printable(problem)}")
 
 
 def _outcome_line(result: RunResult) -> str:

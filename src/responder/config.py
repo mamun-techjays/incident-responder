@@ -79,14 +79,15 @@ class AgentConfig(_Config):
 
 
 def load_models_config(path: Path = DEFAULT_MODELS_PATH) -> ModelsConfig:
-    return _load(path, ModelsConfig)
+    return load_yaml(path, ModelsConfig)
 
 
 def load_agent_config(path: Path = DEFAULT_AGENT_PATH) -> AgentConfig:
-    return _load(path, AgentConfig)
+    return load_yaml(path, AgentConfig)
 
 
-def _load[C: _Config](path: Path, model: type[C]) -> C:
+def load_yaml[M: BaseModel](path: Path, model: type[M]) -> M:
+    """A YAML file validated as `model`. Any problem is a `ConfigError` naming the file."""
     try:
         raw = yaml.safe_load(path.read_text())
     except FileNotFoundError as exc:
