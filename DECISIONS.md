@@ -2,36 +2,35 @@
 
 Why this agent runs on LangGraph, what was compared, and what building on it taught. The detailed decision records (ADRs) are kept locally in `docs/decisions/`; this file is the public summary.
 
-## 1. Agent framework: LangGraph (decided 2026-12-04)
+## 1. Agent framework: LangGraph (decided 2026-12-04, re-checked 2026-12-05)
 
-### What the framework has to serve
+### What the agent needs
 
-An on-call incident agent has needs a chat agent does not:
+- **A fixed order that code controls:** investigate, diagnose, and from M2 approve, fix and verify, with a safe "escalate" exit. The model picks which tools to call, never which step comes next, and log text never steers the flow.
+- **A pause for human approval** before any fix is applied (M2).
+- **Hard limits** on tool calls, model calls, tokens and cost per run.
+- **Any model:** Gemini today, and a model swap in M3.
+- **Offline tests and our own traces,** so evals can be repeated and every step checked afterwards.
 
-- **A fixed order that code enforces.** Investigate, then diagnose. From M2: then approve, apply and verify. A fix must never come before a diagnosis, and "resolved" must never be reported before verification. The model may choose *which tools* to call, but never *which step comes next*.
-- **A pause for a human.** From M2, a run stops before any change, waits minutes or hours for approval, and resumes where it left off.
-- **Hard stops.** A loop at 3 a.m. burns money and time, so tool calls, model calls, tokens and cost are all capped per run, and going over escalates the run.
-- **An audit trail.** Every step, tool call, result and decision is traced, so an on-call engineer can check the agent's reasoning after the fact.
-- **Untrusted input.** Log lines and configs can contain text that looks like instructions. Routing decisions must come from code and state, never from tool output.
-- **A swappable model.** M3 compares models, so a model change must be a config change.
-- **Offline, deterministic tests.** CI runs every path with a scripted model and a seeded simulator, with no network and no key.
+### How the frameworks compare
 
-### Shortlist
+Only LangGraph was built, along with a no-framework loop to compare against (below). The others were judged from their documentation and published comparisons.
 
-LangGraph was spiked. Google ADK and Mastra were assessed from their documentation when the decision was made, not built.
+| Framework | Fit | Why |
+| --- | --- | --- |
+| **LangGraph** | **Best** | An explicit graph in Python: code decides each step. A built-in pause for approval (`interrupt()`, planned for M2). Works with any model. |
+| Pydantic AI | Good alternative | Python, type-safe and less code. But a fixed flow needs its separate graph add-on (`pydantic-graph`), which is less proven for a strict pipeline. |
+| OpenAI Agents SDK | Okay | Quick to start and works with other providers. But its flow is looser (agents hand off to each other), and its built-in tracing goes to OpenAI's dashboard by default. |
+| Google ADK | Okay | Python and Gemini-friendly. But the model routes between agents, and its tooling leans towards Google Cloud. |
+| Mastra | Weak here | Good workflows with pause and resume, but TypeScript: the Python simulator would need a rewrite. |
+| CrewAI | Weak | Built for teams of role-playing agents. This is one agent with a strict flow. |
+| Claude Agent SDK | Weak | Built for coding agents on Claude models. It would break the Gemini setup and the M3 model swap. |
 
-| Need | LangGraph | Google ADK | Mastra |
-| --- | --- | --- | --- |
-| Language | Python, like the simulator, the Pydantic types and the eval stack | Python | **TypeScript**: the simulator and types would need a port, or the repo would need two languages |
-| Fixed order enforced by code | Explicit state graph: nodes plus conditional edges, routed by plain functions | Workflow agents (sequential, loop, parallel) give fixed order; routing inside LLM agents is model-driven | Graph workflows with branching |
-| Pause for human approval | `interrupt()` with a checkpointer (planned for M2, not yet used) | Documented, not tried | Suspend and resume in workflows |
-| Model swap | Brings no model layer of its own; ours is LiteLLM behind an `LLMClient` interface | Gemini-first; other models through a LiteLLM wrapper | Many providers, through the Vercel AI SDK |
-| Offline tests | Nodes are plain functions, testable without the framework | Runner and session services own the loop; a fake model must fit its model interface | A TypeScript test stack, separate from the Python simulator |
-| Footprint | A small graph runtime, confined here to one file | Larger; its deployment and tooling lean towards Google Cloud | A full app framework |
+### Why LangGraph
 
-**Why LangGraph:** the incident flow is a state machine with two decision points, and LangGraph writes that state machine directly as Python code. It leaves the model, the tools, the tracing and the tests to us.
-
-**Why not the others:** Mastra's strengths (workflows, suspend and resume, evals) match well, but it is TypeScript, and porting the simulator would cost more than any gain. ADK's strengths (LLM-driven delegation between agents, Gemini integration, a dev UI) are not what this agent needs. It needs code-driven routing, and our own tracing and evals already exist.
+- **The flow is the code.** The incident flow is a small state machine, and LangGraph writes it directly in Python. The README's diagram is drawn from it.
+- **It stays out of the way.** It is imported in one file; every step is a plain function tested without it. The model layer, tools, tracing and evals are our own.
+- **The cost is paid.** It takes more code to set up than the others (adapters for our typed state), but that is done, and M2 adds steps to the graph instead of a rewrite.
 
 ### Spikes
 
@@ -47,7 +46,7 @@ Both spikes run the same task: diagnose an incident in the seeded simulator, wit
 
 **On timing:** LangGraph was chosen in ADR-0001 from the documentation, before either spike. Spike 2 was the first build of the agent (task T1.5) and tested that choice; it became the product. Spike 1 was written after the week 1 review, as a no-framework baseline. It checks the choice rather than having made it.
 
-**Not done:** a Google ADK spike. It would add a dependency, and the decision did not depend on it. It is the first thing to try if LangGraph's approval pause disappoints in M2.
+**Not done:** a spike of any other framework. It would add a dependency, and the decision did not depend on it. Pydantic AI is the first to try if LangGraph's approval pause disappoints in M2.
 
 ### What was tedious in the raw loop
 
