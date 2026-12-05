@@ -41,8 +41,8 @@ Both spikes run the same task: diagnose an incident in the seeded simulator, wit
 | --- | --- | --- |
 | Code | [`src/responder/agent/raw_loop.py`](src/responder/agent/raw_loop.py): one function of about 60 lines | [`src/responder/agent/graph.py`](src/responder/agent/graph.py) plus [`agent/nodes/`](src/responder/agent/nodes/): five nodes and two routing functions |
 | Run it | `RESPONDER_LLM=fake uv run responder raw-loop --seed 2 --fault memory_leak` | `RESPONDER_LLM=fake uv run responder run --seed 2 --fault memory_leak` |
-| Offline result (scripted model) | Diagnoses all three faults correctly (`tests/integration/test_raw_loop.py`) | Same, plus 13 of 13 golden cases (`responder golden`) |
-| Real-model result | Not yet run on Gemini | 9 of 9 on held-out seeds, 26 runs in all ([`reports/week1/RUNS.md`](reports/week1/RUNS.md)) |
+| Offline result (scripted model) | Diagnoses all ten incident types correctly (`tests/integration/test_raw_loop.py`) | Same, plus 20 of 20 golden cases (`responder golden`) |
+| Real-model result | Not yet run on Gemini | Week 1: 9 of 9 on held-out seeds, 26 runs in all ([`reports/week1/RUNS.md`](reports/week1/RUNS.md)). Week 2, prompt v3 with seven new incident types: 16 of 17 on seeds 1 and 2 ([`reports/week2/RUNS.md`](reports/week2/RUNS.md)) |
 | Has | Model call, tool calls, wrapped results, a step limit, structured diagnosis, evidence check | All of that, plus token and cost budgets, an evidence retry, escalation reports, a JSONL trace of every step, and a live UI |
 
 **On timing:** LangGraph was chosen in ADR-0001 from the documentation, before either spike. Spike 2 was the first build of the agent (task T1.5) and tested that choice; it became the product. Spike 1 was written after the week 1 review, as a no-framework baseline. It checks the choice rather than having made it.
@@ -80,3 +80,12 @@ The loop itself is short and easy to read, top to bottom. For a single "question
 ### Net
 
 The framework's cost is adapter code (binding, state merging, types), kept to `graph.py` and `state.py`. In return, M2 adds nodes and edges instead of hand-writing a bigger state machine. The open question for M2 is whether `interrupt()` with a checkpointer fits a frozen Pydantic state cleanly, or whether the approval gate should stay a plain node that ends the run and a second run that resumes from the trace.
+
+## 3. Week 2 check: seven new incident types (2026-12-05)
+
+Week 2 added seven incident types, two answer categories and a new outcome: when the cause is outside the system, the run proposes no fix and escalates with `external_cause`, so a human contacts the provider. It was a fair test of the choice above.
+
+- **The graph did not change.** `agent/graph.py` has no edits. The new outcome is one more stop reason set in the diagnose node, and it goes to the same `escalate` node as every other stop. The work landed in the simulator, the prompt and the diagnose node, not in the flow.
+- **The raw loop did not change either,** and it still diagnoses all ten incident types offline. But it has no escalation path, so it reports an outside cause as a plain diagnosis. The graph turns the same answer into an escalation with its own reason and report.
+- **The budget did its job on a real model.** In the one failed Gemini run (`disk_full`, seed 1), the model kept looking for a deploy to blame after it had the evidence. The token cap stopped the run, and it escalated instead of looping. The raw loop would have stopped only at its step limit.
+- **The open question is unchanged:** how `interrupt()` fits a frozen Pydantic state when the approval gate arrives in M2.
