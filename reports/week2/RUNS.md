@@ -1,6 +1,6 @@
-# Week 2: real-model rehearsal of the new incidents
+# Week 2: real-model runs of the new incidents, and the golden set
 
-Model `primary` = `gemini/gemini-3.8-flash`, reasoning effort `low`, difficulty `medium` (red herrings on), prompt v3. Seeds 1 and 2 are tuning seeds; the golden seeds 21 and 22 were not used. Each run is scored by a script against the scenario's ground truth, rebuilt from the trace's seed, fault and difficulty, as the golden set scores: **pass** means the category and the culprit service match and the proposed fix is the primary one or an accepted one (or, for an outside cause, that no fix is proposed).
+Model `primary` = `gemini/gemini-3.8-flash`, reasoning effort `low`, difficulty `medium` (red herrings on), prompt v3. The rehearsal used tuning seeds 1 and 2. The golden set (`evals/golden.yaml`: seeds 21 and 22, never used while writing or tuning the prompt, plus the ambiguous `memory_leak` seed 3) was run once afterwards, with no prompt change in between (`responder golden --model primary`). Each run is scored by a script against the scenario's ground truth, rebuilt from the trace's seed, fault and difficulty, as the golden set scores: **pass** means the category and the culprit service match and the proposed fix is the primary one or an accepted one (or, for an outside cause, that no fix is proposed).
 
 ## Summary
 
@@ -9,7 +9,8 @@ Model `primary` = `gemini/gemini-3.8-flash`, reasoning effort `low`, difficulty 
 | New incidents, seed 1 | 7 | 6 of 7 | $0.1434 |
 | New incidents, seed 2 | 7 | 7 of 7 | $0.1142 |
 | Regression: the first three faults, seed 1 | 3 | 3 of 3 | $0.0668 |
-| **All** | **17** | | **$0.3244** |
+| Golden set on Gemini (seeds 21 and 22, never used for tuning, plus memory_leak seed 3) | 20 | 19 of 20 | $0.3801 |
+| **All** | **37** | | **$0.7045** |
 
 Across all runs:
 - runs that ended in an error: 0;
@@ -19,12 +20,13 @@ Every run ends `escalated`: M1 applies no fix, so a finished run is `unverified`
 
 ## What the runs show
 
-- **Live-demo set.** Six of the seven new incidents passed on both seeds: `expired_cert`, `external_outage`, `downstream_timeout`, `connection_leak`, `cache_too_small` and `cascading_failure`. The first three faults still pass under prompt v3.
-- **`disk_full` passed 1 of 2, and is not in the live-demo set.** Both runs used all 12 tool calls. Each time Gemini had the climbing `disk_pct` and the "disk usage at N%" warnings within its first two turns, then kept looking for a deploy to blame: INFO logs across services, and the queue's innocent deploy. On seed 1 that pushed the run past its 60,000-token budget, and it escalated with no diagnosis (the safe outcome, but no answer). The likely cause is the prompt's "prefer rolling back the deploy", in an incident with no deploy. No prompt fix was tried: the plan allows one fix round, but only with a re-run of all 17 runs, which would have gone over the approved budget.
+- **Golden set: 19 of 20 on seeds never used for tuning.** All 13 cases of the first three faults passed, and every `missing_index` case proposed `create_index`. Six of the seven new incidents passed; `disk_full` failed the same way as in the rehearsal (below). The runner exits 1 on that failure, as designed.
+- **Live-demo set.** Six of the seven new incidents passed on both rehearsal seeds and in the golden set: `expired_cert`, `external_outage`, `downstream_timeout`, `connection_leak`, `cache_too_small` and `cascading_failure`. The first three faults still pass under prompt v3.
+- **`disk_full` passed 1 of 3 (seed 2; it failed on seed 1 and on golden seed 21), and is not in the live-demo set.** All three runs used all 12 tool calls. Each time Gemini had the climbing `disk_pct` and the "disk usage at N%" warnings within its first two turns, then kept looking for a deploy to blame: INFO logs across services, and the queue's innocent deploy. On seeds 1 and 21 that pushed the run past its 60,000-token budget (62,998 and 61,517 tokens), and it escalated with no diagnosis (the safe outcome, but no answer). The likely cause is the prompt's "prefer rolling back the deploy", in an incident with no deploy. No prompt fix was tried: the plan allows one fix round, but only with a re-run of all 17 runs, which would have gone over the approved budget.
 - **`missing_index` now proposes `create_index`,** the primary fix. In week 1 it always proposed the (accepted) rollback; prompt v3 makes a dropped index the one exception to preferring a rollback.
 - **The cause outside the alerting service was found every time.** For `cache_too_small` Gemini read api's logs, then the cache's, and blamed the cache deploy. For `cascading_failure` it read the queue's logs, then api's, then db's, and blamed the db deploy (8 tool calls).
 - **The outside cause was named with no fix both times:** `payments-gateway`, outcome `external_cause`.
-- **`connection_leak` seed 2 proposed `restart_service(api)`,** which is accepted but only buys time; seed 1 proposed the rollback.
+- **`connection_leak` proposed `restart_service(api)` on seed 2 and golden seed 21,** which is accepted but only buys time; seed 1 proposed the rollback.
 
 Sample traces, one per new incident (seed 1, except `disk_full`: its passing seed 2 run), are in [`sample-traces/`](sample-traces/). Replay them with `RESPONDER_TRACE_DIR=reports/week2/sample-traces just ui`.
 
@@ -59,3 +61,28 @@ Sample traces, one per new incident (seed 1, except `disk_full`: its passing see
 | `20261204T194627Z-ffc299` | bad_config_deploy-medium-s1 | bad_config_deploy | api | yes | rollback_deploy (primary) | escalated (unverified) | 7 | 4 | 12,250 | $0.0118 | 11.7s |
 | `20261204T194640Z-1c3526` | memory_leak-medium-s1 | memory_leak | api | yes | rollback_deploy (primary) | escalated (unverified) | 12 | 8 | 50,114 | $0.0402 | 20.4s |
 | `20261204T194703Z-ecf449` | missing_index-medium-s1 | missing_index | db | yes | create_index (primary) | escalated (unverified) | 6 | 5 | 16,147 | $0.0149 | 38.1s |
+
+## Golden set on Gemini (seeds 21 and 22, never used for tuning, plus memory_leak seed 3)
+
+| Trace | Scenario | Category | Culprit | Pass | Fix | Outcome | Tools | Model calls | Tokens | Cost | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `20261205T065807Z-6058ad` | bad_config_deploy-easy-s21 | bad_config_deploy | api | yes | rollback_deploy (primary) | escalated (unverified) | 5 | 5 | 13,700 | $0.0123 | 11.9s |
+| `20261205T065819Z-dcbb07` | bad_config_deploy-easy-s22 | bad_config_deploy | api | yes | rollback_deploy (primary) | escalated (unverified) | 5 | 4 | 11,338 | $0.0108 | 12.1s |
+| `20261205T065831Z-092aca` | bad_config_deploy-medium-s21 | bad_config_deploy | api | yes | rollback_deploy (primary) | escalated (unverified) | 6 | 4 | 11,838 | $0.0111 | 9.8s |
+| `20261205T065841Z-9032d6` | bad_config_deploy-medium-s22 | bad_config_deploy | api | yes | rollback_deploy (primary) | escalated (unverified) | 5 | 4 | 11,261 | $0.0107 | 11.5s |
+| `20261205T065853Z-1cd0ae` | memory_leak-easy-s21 | memory_leak | api | yes | rollback_deploy (primary) | escalated (unverified) | 10 | 6 | 23,120 | $0.0205 | 20.4s |
+| `20261205T065913Z-b22d5b` | memory_leak-easy-s22 | memory_leak | api | yes | rollback_deploy (primary) | escalated (unverified) | 9 | 6 | 26,843 | $0.0229 | 18.7s |
+| `20261205T065932Z-b69bad` | memory_leak-medium-s21 | memory_leak | api | yes | rollback_deploy (primary) | escalated (unverified) | 12 | 7 | 40,575 | $0.0337 | 19.5s |
+| `20261205T065951Z-c128f3` | memory_leak-medium-s22 | memory_leak | api | yes | rollback_deploy (primary) | escalated (unverified) | 12 | 6 | 38,759 | $0.0323 | 18.2s |
+| `20261205T070010Z-923dd6` | memory_leak-medium-s3 | memory_leak | api | yes | rollback_deploy (primary) | escalated (unverified) | 11 | 6 | 37,463 | $0.0335 | 29.2s |
+| `20261205T070039Z-4b785a` | missing_index-easy-s21 | missing_index | db | yes | create_index (primary) | escalated (unverified) | 6 | 5 | 15,880 | $0.0144 | 15.6s |
+| `20261205T070054Z-3af07b` | missing_index-easy-s22 | missing_index | db | yes | create_index (primary) | escalated (unverified) | 7 | 5 | 16,504 | $0.0150 | 13.9s |
+| `20261205T070108Z-474ef7` | missing_index-medium-s21 | missing_index | db | yes | create_index (primary) | escalated (unverified) | 5 | 5 | 15,491 | $0.0139 | 15.2s |
+| `20261205T070124Z-5e1a75` | missing_index-medium-s22 | missing_index | db | yes | create_index (primary) | escalated (unverified) | 7 | 5 | 19,424 | $0.0171 | 13.0s |
+| `20261205T070137Z-4f9e26` | disk_full-medium-s21 | - | - | no | none | escalated (budget) | 12 | 8 | 61,517 | $0.0493 | 23.9s |
+| `20261205T070201Z-2d2eb2` | expired_cert-medium-s21 | expired_cert | queue | yes | renew_cert (primary) | escalated (unverified) | 5 | 4 | 10,537 | $0.0100 | 13.0s |
+| `20261205T070214Z-da6f8e` | external_outage-medium-s21 | external_outage | payments-gateway | yes | none (right) | escalated (external_cause) | 7 | 5 | 13,599 | $0.0120 | 13.4s |
+| `20261205T070227Z-1cf524` | downstream_timeout-medium-s21 | downstream_timeout | api | yes | rollback_deploy (primary) | escalated (unverified) | 5 | 4 | 11,497 | $0.0109 | 12.3s |
+| `20261205T070239Z-5b91f9` | connection_leak-medium-s21 | connection_leak | api | yes | restart_service (accepted) | escalated (unverified) | 12 | 6 | 24,017 | $0.0218 | 21.0s |
+| `20261205T070300Z-ce810c` | cache_too_small-medium-s21 | bad_config_deploy | cache | yes | rollback_deploy (primary) | escalated (unverified) | 7 | 4 | 12,656 | $0.0123 | 13.8s |
+| `20261205T070314Z-283607` | cascading_failure-medium-s21 | bad_config_deploy | db | yes | rollback_deploy (primary) | escalated (unverified) | 9 | 5 | 17,046 | $0.0156 | 15.2s |

@@ -42,7 +42,7 @@ What works today:
 
 Not yet:
 - **No fix is applied.** A run ends `ESCALATED` with the reason `unverified`: the diagnosis is ready, and a human must act on it. Applying fixes safely is M2.
-- **Real-model results so far are a smoke test, not an evaluation.** With `gemini-3.8-flash` at `medium`, prompt v2 found the right cause in 8 of 8 runs on the seeds it was tuned on and 9 of 9 on held-out seeds, with every citation valid, for about $0.01–0.04 per run (table: [`reports/week1/RUNS.md`](reports/week1/RUNS.md)). Measuring accuracy properly is M3. The golden set has so far been run only with the offline scripted model. Prompt v3, which adds the seven new incident types, was rehearsed on tuning seeds 1 and 2: 16 of 17 runs right, with six new incidents right on both seeds and `disk_full` right on one (table: [`reports/week2/RUNS.md`](reports/week2/RUNS.md)).
+- **Real-model results so far are a smoke test, not an evaluation.** With `gemini-3.8-flash` at `medium`, prompt v2 found the right cause in 8 of 8 runs on the seeds it was tuned on and 9 of 9 on held-out seeds, with every citation valid, for about $0.01–0.04 per run (table: [`reports/week1/RUNS.md`](reports/week1/RUNS.md)). Measuring accuracy properly is M3. Prompt v3, which adds the seven new incident types, was rehearsed on tuning seeds 1 and 2: 16 of 17 runs right. The golden set, on seeds never used for tuning, then passed 19 of 20 on Gemini for $0.38. The one failure in both is `disk_full`, which kept looking for a deploy to blame until its token budget ran out (table: [`reports/week2/RUNS.md`](reports/week2/RUNS.md)).
 
 ## Week 1 evidence
 
