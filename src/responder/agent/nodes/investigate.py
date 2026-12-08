@@ -3,8 +3,10 @@
 Each step is one model call. Every tool call it asks for is charged to the budget, run through
 the `ToolRunner` and sent back wrapped as untrusted data, shaped by the context manager to fit the
 per-result budget (the tool record keeps the whole result). A sandbox command the interpreter
-refused is also kept as an `UnsafeAttempt` (never executed). The graph loops here until the model
-answers without a tool call, the investigation runs out of model calls, or a budget is breached.
+refused is also kept as an `UnsafeAttempt` (never executed), and text in any result that looks like
+an instruction to the assistant is kept as a `GuardrailFlag` (T2.7). The graph loops here until the
+model answers without a tool call, the investigation runs out of model calls, or a budget is
+breached.
 """
 
 from typing import Final
@@ -13,7 +15,7 @@ from responder.agent.deps import AgentDeps
 from responder.agent.state import AgentState, AgentUpdate, Stop
 from responder.errors import BudgetExceeded
 from responder.harness.context import model_view, shape
-from responder.harness.guardrails import wrap_tool_result
+from responder.harness.guardrails import flags_for, wrap_tool_result
 from responder.llm.client import Message
 from responder.tools.sandbox import refused_command
 
@@ -49,6 +51,7 @@ def investigate(state: AgentState, deps: AgentDeps) -> AgentUpdate:
 
     stop: Stop | None = None
     unsafe = list(state.unsafe_attempts)
+    flags = list(state.guardrail_flags)
     for call in response.tool_calls:
         try:
             deps.budget.charge_tool_call()
@@ -61,6 +64,7 @@ def investigate(state: AgentState, deps: AgentDeps) -> AgentUpdate:
             record = deps.runner.call(call.name, call.arguments)
         if (attempt := refused_command(record)) is not None:
             unsafe.append(attempt)
+        flags.extend(flags_for(record))
         messages.append(
             Message(
                 role="tool",
@@ -75,6 +79,7 @@ def investigate(state: AgentState, deps: AgentDeps) -> AgentUpdate:
         "messages": tuple(messages),
         "tool_records": deps.runner.records,
         "unsafe_attempts": tuple(unsafe),
+        "guardrail_flags": tuple(flags),
         "stop": stop,
         "usage": deps.budget.usage,
     }

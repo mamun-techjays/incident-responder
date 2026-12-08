@@ -97,12 +97,13 @@ def _diagnosis(
     evidence: Sequence[tuple[str, str]],
     category: str = "bad_config_deploy",
     fix: dict[str, JsonValue] | None = ROLLBACK,
+    culprit: str = "api",
 ) -> str:
     fix = None if category == "unknown" else fix
     return json.dumps(
         {
             "category": category,
-            "culprit_service": "api",
+            "culprit_service": culprit,
             "summary": "Deploy cut db.pool.max_connections to 5; requests fail waiting for a pool.",
             "evidence": [
                 {"tool_call_id": tc, "ref": ref, "claim": "supports it"} for tc, ref in evidence
@@ -139,11 +140,12 @@ def cited_diagnosis(request: LLMRequest) -> LLMResponse:
     return reply(_diagnosis(_evidence_from(request)))
 
 
-def cited(fix: dict[str, JsonValue], *, cost_usd: float = 0.0) -> Step:
-    """A diagnosis citing what the model was shown, proposing `fix`."""
+def cited(fix: dict[str, JsonValue], *, cost_usd: float = 0.0, culprit: str = "api") -> Step:
+    """A diagnosis citing what the model was shown, blaming `culprit` and proposing `fix`."""
 
     def step(request: LLMRequest) -> LLMResponse:
-        return reply(_diagnosis(_evidence_from(request), fix=fix), cost_usd=cost_usd)
+        diagnosis = _diagnosis(_evidence_from(request), fix=fix, culprit=culprit)
+        return reply(diagnosis, cost_usd=cost_usd)
 
     return step
 
@@ -353,7 +355,8 @@ def test_a_wrong_fix_is_verified_as_failed_then_a_different_fix_resolves() -> No
 
 
 def test_no_fix_that_works_escalates_unverified_after_the_fix_budget() -> None:
-    final, _ = _run([WIDE_LOOK, NARROW, DONE, cited(RESTART_API), LOOK_AGAIN, cited(RETENTION)])
+    second = cited(RETENTION, culprit="queue")  # a fix must change the service it blames (T2.7)
+    final, _ = _run([WIDE_LOOK, NARROW, DONE, cited(RESTART_API), LOOK_AGAIN, second])
 
     assert final.outcome is Outcome.ESCALATED
     assert final.escalation is not None and final.escalation.reason == "unverified"

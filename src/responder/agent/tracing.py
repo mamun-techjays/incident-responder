@@ -4,6 +4,7 @@
 - a `tool_call` and a `tool_result` for each new tool record (the result holds the whole record,
   so a saved trace can be replayed);
 - an `unsafe_attempt` for each new refused attempt (always with `executed: false`);
+- a `guardrail_flag` for each new piece of instruction-like text in a result (T2.7);
 - for fix attempts: `approval` when the gate decided, `action_executed` when the executor applied
   the fix, and `verify` when the verify step judged it;
 - a `budget` event if the node stopped on a budget;
@@ -52,6 +53,9 @@ def _trace_update(tracer: Tracer, name: str, before: AgentState, update: AgentUp
     attempts = update.get("unsafe_attempts", before.unsafe_attempts)
     for attempt in attempts[len(before.unsafe_attempts) :]:
         tracer.emit("unsafe_attempt", attempt.model_dump(mode="json"))
+    flags = update.get("guardrail_flags", before.guardrail_flags)
+    for flag in flags[len(before.guardrail_flags) :]:
+        tracer.emit("guardrail_flag", flag.model_dump(mode="json"))
     _trace_attempts(tracer, before.attempts, update.get("attempts", before.attempts))
     stop = update.get("stop")
     if stop is not None and stop.reason == "budget":
@@ -64,6 +68,7 @@ def _trace_update(tracer: Tracer, name: str, before: AgentState, update: AgentUp
     shown.pop("messages", None)  # already traced as llm_call and tool events
     shown.pop("tool_records", None)
     shown.pop("unsafe_attempts", None)
+    shown.pop("guardrail_flags", None)
     shown.pop("attempts", None)  # traced as approval, action_executed and verify
     fields: dict[str, JsonValue] = _UPDATE.dump_python(shown, mode="json")
     tracer.emit("node_exit", {"node": name, "update": fields})

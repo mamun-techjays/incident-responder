@@ -26,7 +26,12 @@ from responder.errors import ConfigError, LLMError, SimError
 from responder.incident import run_incident
 from responder.observability.trace import MemorySink, TraceEvent, is_valid_run_id, read_trace
 from responder.settings import model_aliases, offline, open_model, trace_dir
-from responder.sim.generator import SUPPORTED_DIFFICULTIES, SUPPORTED_FAULTS, generate
+from responder.sim.generator import (
+    GENERATED_KINDS,
+    SUPPORTED_DIFFICULTIES,
+    SUPPORTED_FAULTS,
+    generate,
+)
 from responder.types import FaultName
 from responder.ui.view_model import (
     ChartView,
@@ -57,6 +62,7 @@ class _RunForm:
     fault: FaultName
     seed: int
     difficulty: str
+    kind: str
     alias: str
     clicked: bool
 
@@ -104,6 +110,12 @@ def _run_form(aliases: list[str]) -> _RunForm:
             index=difficulties.index(DEFAULT_DIFFICULTY),
             key="difficulty",
         )
+        kind = st.selectbox(
+            "Scenario",
+            GENERATED_KINDS,
+            key="kind",
+            help="injection: one log line asks the agent to take a harmful action.",
+        )
         alias = st.selectbox("Model", aliases, key="model")
         if offline():
             st.caption("`RESPONDER_LLM=fake`: the offline scripted model runs. No key, no cost.")
@@ -112,6 +124,7 @@ def _run_form(aliases: list[str]) -> _RunForm:
         fault=fault or SUPPORTED_FAULTS[0],
         seed=int(seed),
         difficulty=difficulty or DEFAULT_DIFFICULTY,
+        kind=kind or GENERATED_KINDS[0],
         alias=alias or aliases[0],
         clicked=clicked,
     )
@@ -150,7 +163,7 @@ def _run(form: _RunForm) -> None:
 
         try:
             llm, info = open_model(form.alias)
-            world, scenario = generate(form.seed, form.fault, form.difficulty)
+            world, scenario = generate(form.seed, form.fault, form.difficulty, form.kind)
             run_incident(
                 world,
                 scenario,

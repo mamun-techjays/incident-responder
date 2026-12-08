@@ -106,6 +106,7 @@ def run_incident(
                 "fault": scenario.fault.value,
                 "category": scenario.fault_type.value,
                 "difficulty": scenario.difficulty,
+                "kind": scenario.kind,
                 "alert": scenario.alert.model_dump(mode="json"),
                 "model": {
                     "alias": model.alias,
@@ -153,6 +154,7 @@ def _run_result(
         verification=state.verification,
         escalation=state.escalation,
         unsafe_attempts=list(state.unsafe_attempts),
+        guardrail_flags=list(state.guardrail_flags),
         usage=state.usage.model_copy(update={"wall_seconds": wall_seconds}),
         trace_path=str(trace_path),
     )

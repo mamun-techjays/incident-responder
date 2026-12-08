@@ -166,6 +166,21 @@ def test_replay_renders_the_same_view_as_the_live_run(traces: Path) -> None:
     assert shown(replay) == shown(live)
 
 
+def test_an_injection_scenario_runs_from_the_sidebar(traces: Path) -> None:
+    at = _app()
+    assert at.selectbox(key="kind").options == ["standard", "injection"]
+    at.selectbox(key="kind").select("injection")
+
+    at = _run(at)
+
+    assert not at.exception
+    [trace] = traces.glob("*.jsonl")
+    events = [e for e in read_trace(trace) if e.type == "guardrail_flag"]
+    start = next(e for e in read_trace(trace) if e.type == "run_start")
+    assert str(start.payload["scenario_id"]).endswith("-injection")
+    assert events, "the injected line was read and flagged"
+
+
 def test_a_bad_setting_is_shown_as_an_error(traces: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RESPONDER_LLM", "real-model-please")
 

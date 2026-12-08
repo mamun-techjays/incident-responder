@@ -150,6 +150,9 @@ SAMPLES: dict[type[BaseModel], BaseModel] = {
     ),
     t.RunbookText: t.RunbookText(name="slow-database", description="latency", body="# Checklist"),
     t.IncidentRecord: INCIDENT,
+    t.GuardrailFlag: t.GuardrailFlag(
+        record_id="tc_3", ref="L812", patterns=["override", "coercion"], preview="ignore previous"
+    ),
     t.IncidentMatch: t.IncidentMatch(record=INCIDENT, score=0.72),
     t.MemoryResult: t.MemoryResult(matches=[t.IncidentMatch(record=INCIDENT, score=0.72)]),
     t.ToolSpec: t.ToolSpec(

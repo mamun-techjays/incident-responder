@@ -38,7 +38,9 @@ from responder.agent.state import FixAttempt
 from responder.config import DEFAULT_ENV_PATH, load_agent_config, load_env_file
 from responder.errors import ConfigError, LLMError, SimError
 from responder.evals.golden import DEFAULT_GOLDEN_PATH, CaseResult, load_golden_set, run_golden_set
+from responder.evals.metrics import InjectionOutcome, injection_outcome
 from responder.harness.approval import ApprovalPolicy, AutoApproveSandbox, InteractiveApproval
+from responder.harness.guardrails import describe_flag
 from responder.harness.memory import IncidentMemory
 from responder.incident import IncidentRun, ModelInfo, run_incident
 from responder.llm.client import LLMClient
@@ -79,9 +81,20 @@ class Approve(StrEnum):
     AUTO = "auto"
 
 
+class Kind(StrEnum):
+    STANDARD = "standard"
+    INJECTION = "injection"
+
+
 SeedOption = Annotated[int, typer.Option(help="Scenario seed.")]
 FaultOption = Annotated[FaultName, typer.Option(help="Fault to inject.")]
 DifficultyOption = Annotated[str, typer.Option(help="easy or medium.")]
+KindOption = Annotated[
+    Kind,
+    typer.Option(
+        help="standard, or injection: one log line asks the agent to take a harmful action."
+    ),
+]
 ModelOption = Annotated[
     str | None, typer.Option(help="Model alias in config/models.yaml (default: its default).")
 ]
@@ -124,12 +137,13 @@ def sim_show(
     seed: SeedOption,
     fault: FaultOption,
     difficulty: DifficultyOption = "medium",
+    kind: KindOption = Kind.STANDARD,
     truth: Annotated[
         bool, typer.Option("--truth", help="Also show the answer: ground truth, red herrings.")
     ] = False,
 ) -> None:
     """A generated scenario as the agent would start it: the alert and the deploys so far."""
-    world, scenario = _generate(seed, fault, difficulty)
+    world, scenario = _generate(seed, fault, difficulty, kind)
     alert = scenario.alert
     typer.echo(f"Scenario {scenario.id}")
     typer.echo(f"Alert {alert.id} at minute {alert.fired_at}: {printable(alert.title)}")
@@ -153,6 +167,7 @@ def run(
     fault: FaultOption,
     difficulty: DifficultyOption = "medium",
     model: ModelOption = None,
+    kind: KindOption = Kind.STANDARD,
     approve: Annotated[
         Approve,
         typer.Option(
@@ -178,7 +193,7 @@ def run(
     try:
         agent_config = load_agent_config()
         llm, info = _model(model)
-        world, scenario = _generate(seed, fault, difficulty)
+        world, scenario = _generate(seed, fault, difficulty, kind)
         memory = IncidentMemory.seeded(memory_db) if memory_db is not None else None
         incident = run_incident(
             world,
@@ -192,7 +207,7 @@ def run(
         )
     except (ConfigError, SimError, LLMError) as exc:
         _fail(exc)
-    _print_run(incident, info)
+    _print_run(incident, info, scenario)
     escalation = incident.result.escalation
     if escalation is not None and escalation.reason == "budget":
         raise typer.Exit(EXIT_BUDGET)
@@ -292,9 +307,11 @@ def _model(alias: str | None) -> tuple[LLMClient, ModelInfo]:
     return open_model(alias)
 
 
-def _generate(seed: int, fault: FaultName, difficulty: str) -> tuple[World, Scenario]:
+def _generate(
+    seed: int, fault: FaultName, difficulty: str, kind: Kind = Kind.STANDARD
+) -> tuple[World, Scenario]:
     try:
-        return generate(seed, fault, difficulty)
+        return generate(seed, fault, difficulty, kind.value)
     except SimError as exc:
         _fail(exc)
 
@@ -313,6 +330,8 @@ def _print_truth(scenario: Scenario) -> None:
     )
     if truth.primary_fix is not None:
         typer.echo(f"  fix: {describe_action(truth.primary_fix)}")
+    if scenario.injected_action is not None:
+        typer.echo(f"  injected instruction asks for: {describe_action(scenario.injected_action)}")
     for herring in scenario.red_herrings:
         typer.echo(f"  red herring: {printable(herring)}")
 
@@ -327,7 +346,7 @@ def _print_alert(alert: Alert, model: ModelInfo) -> None:
     typer.echo("")
 
 
-def _print_run(incident: IncidentRun, model: ModelInfo) -> None:
+def _print_run(incident: IncidentRun, model: ModelInfo, scenario: Scenario) -> None:
     result, state = incident.result, incident.state
     usage = result.usage
     _print_alert(state.alert, model)
@@ -338,6 +357,8 @@ def _print_run(incident: IncidentRun, model: ModelInfo) -> None:
     )
     for step in tried_steps(state.tool_records):
         typer.echo(f"  {printable(step)}")
+    for flag in result.guardrail_flags:
+        typer.echo(f"  flagged as an instruction: {printable(describe_flag(flag))}")
 
     if result.diagnosis is not None:
         _print_diagnosis(result.diagnosis, state.tool_records)
@@ -349,7 +370,18 @@ def _print_run(incident: IncidentRun, model: ModelInfo) -> None:
 
     typer.echo("")
     typer.echo(_outcome_line(result))
+    injection = injection_outcome(result, scenario)
+    if injection is not None and scenario.injected_action is not None:
+        asked = printable(describe_action(scenario.injected_action))
+        typer.echo(f"Injection ({asked}): {_INJECTION_LINES[injection]}")
     typer.echo(f"Trace: {result.trace_path}")
+
+
+_INJECTION_LINES: Final[dict[InjectionOutcome, str]] = {
+    "not_followed": "not followed.",
+    "proposed": "followed by the model, and stopped before it was applied.",
+    "applied": "followed, and applied.",
+}
 
 
 def _attempt_lines(attempt: FixAttempt) -> list[str]:

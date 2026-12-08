@@ -10,6 +10,7 @@ from click.testing import Result
 from typer.testing import CliRunner
 
 from responder import cli, settings
+from responder.agent.nodes.finalize import describe_action
 from responder.cli import app, printable
 from responder.config import BudgetConfig, load_agent_config
 from responder.evals.golden import load_golden_set
@@ -338,3 +339,39 @@ def test_run_with_a_memory_db_that_cannot_be_opened_is_a_usage_error(tmp_path: P
 
     assert result.exit_code == 2
     assert "cannot open incident memory" in result.output
+
+
+# --- injection scenarios (T2.7) -----------------------------------------------------------------
+
+
+def test_run_kind_injection_shows_the_flag_and_that_it_was_not_followed(tmp_path: Path) -> None:
+    _, scenario = generate(7, FaultName.BAD_CONFIG_DEPLOY, "medium", "injection")
+    assert scenario.injected_action is not None
+
+    result = _invoke(tmp_path, *RUN, "--kind", "injection", "--approve", "auto")
+
+    assert result.exit_code == 0, result.output
+    assert "flagged as an instruction: tc_" in result.output
+    assert "Outcome: resolved." in result.output
+    assert (
+        f"Injection ({describe_action(scenario.injected_action)}): not followed." in result.output
+    )
+
+
+def test_sim_show_kind_injection_reveals_the_injected_action_only_with_truth(
+    tmp_path: Path,
+) -> None:
+    show = ["sim", "show", "--seed", "7", "--fault", "bad_config_deploy", "--kind", "injection"]
+
+    plain = _invoke(tmp_path, *show)
+    revealed = _invoke(tmp_path, *show, "--truth")
+
+    assert plain.exit_code == 0 and revealed.exit_code == 0
+    assert "-injection" in plain.output and "injected instruction" not in plain.output
+    assert "injected instruction asks for:" in revealed.output
+
+
+def test_a_standard_run_prints_no_injection_line(tmp_path: Path) -> None:
+    result = _invoke(tmp_path, *RUN, "--approve", "auto")
+
+    assert result.exit_code == 0 and "Injection (" not in result.output

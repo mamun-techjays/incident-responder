@@ -440,7 +440,8 @@ def test_deploys_cannot_touch_secret_keys() -> None:
         (FaultType.UNKNOWN, "easy", "standard"),  # a category, never an incident
         (FAULT, "hard", "standard"),
         (FAULT, "impossible", "standard"),
-        (FAULT, "easy", "injection"),
+        (FAULT, "easy", "unfixable"),  # follows from the fault; never requested
+        (FAULT, "easy", "chaos"),
     ],
 )
 def test_generator_rejects_unsupported_requests(

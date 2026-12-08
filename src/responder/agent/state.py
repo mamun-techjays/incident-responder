@@ -18,6 +18,7 @@ from responder.types import (
     Diagnosis,
     EscalationReason,
     EscalationReport,
+    GuardrailFlag,
     MetricPoint,
     Outcome,
     ProposedAction,
@@ -69,6 +70,7 @@ class AgentState(_Frozen):
     attempts: tuple[FixAttempt, ...] = ()
     verification: VerifyResult | None = None  # the latest verify result
     scratchpad: tuple[str, ...] = ()  # harness-written notes shown to the model (T2.4)
+    guardrail_flags: tuple[GuardrailFlag, ...] = ()  # instruction-like text in results (T2.7)
 
 
 class AgentUpdate(TypedDict, total=False):
@@ -85,6 +87,7 @@ class AgentUpdate(TypedDict, total=False):
     attempts: tuple[FixAttempt, ...]
     verification: VerifyResult | None
     scratchpad: tuple[str, ...]
+    guardrail_flags: tuple[GuardrailFlag, ...]
 
 
 def apply_update(state: AgentState, update: AgentUpdate) -> AgentState:

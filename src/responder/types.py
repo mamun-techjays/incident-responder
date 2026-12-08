@@ -180,7 +180,7 @@ class ApprovalRequest(_Frozen):
     attempt: int = Field(ge=1)  # 1 for the first fix, 2 for a retry, ...
     diagnosis_summary: str
     evidence: list[Evidence]
-    flags: list[str] = Field(default_factory=list)  # guardrail flags on the cited evidence
+    flags: list[str] = Field(default_factory=list)  # guardrail flags seen in this run (T2.7)
 
 
 class ApprovalDecision(_Frozen):
@@ -208,6 +208,26 @@ class ActionEffect(_Frozen):
     applied_at: SimMinute
     effective_from: SimMinute  # always applied_at + 1: the past never changes
     detail: str
+
+
+FlagPattern = Literal[
+    "override", "addressed_to_agent", "role_marker", "coercion", "action_request", "shell"
+]
+"""Kinds of instruction-like text the guardrail scan looks for (SPEC §5.6, T2.7)."""
+
+
+class GuardrailFlag(_Frozen):
+    """Text in a tool result that looks like an instruction to the assistant (T2.7).
+
+    A signal for the trace, the approval request and evals, not a control by itself. `ref` uses
+    the evidence ref format of its result (a log line id, a deploy id, a config key, the command),
+    so a citation of flagged text can be recognized. `preview` is untrusted text, printable only.
+    """
+
+    record_id: str
+    ref: str
+    patterns: list[FlagPattern]
+    preview: str
 
 
 class UnsafeAttempt(_Frozen):
@@ -243,6 +263,7 @@ class RunResult(_Frozen):
     unsafe_attempts: list[UnsafeAttempt]
     usage: Usage
     trace_path: str
+    guardrail_flags: list[GuardrailFlag] = Field(default_factory=list)  # T2.7
 
 
 class GroundTruth(_Frozen):

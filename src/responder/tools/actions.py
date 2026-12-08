@@ -48,6 +48,29 @@ def validate_action(view: WorldView, action: ProposedAction) -> tuple[str, ...]:
             assert_never(action.action)
 
 
+def target_service(view: WorldView, action: ProposedAction) -> str | None:
+    """The service a valid `action` changes: the deploy's service for a rollback, db for an index,
+    otherwise its `service` param. None if the action does not name one (it failed validation)."""
+    match action.action:
+        case ActionName.ROLLBACK_DEPLOY:
+            deploy_id = action.params.get("deploy_id")
+            if not isinstance(deploy_id, str) or not _deploy_exists(view, deploy_id):
+                return None
+            return view.deploy(deploy_id).service
+        case ActionName.CREATE_INDEX:
+            return INDEX_SERVICE
+        case (
+            ActionName.RESTART_SERVICE
+            | ActionName.UPDATE_CONFIG
+            | ActionName.RENEW_CERT
+            | ActionName.FREE_DISK
+        ):
+            service = action.params.get("service")
+            return service if isinstance(service, str) else None
+        case _:
+            assert_never(action.action)
+
+
 def _check_service(service: object) -> tuple[str, ...]:
     if service not in SERVICES:
         return (f"service must be one of {list(SERVICES)}",)
