@@ -13,8 +13,17 @@ ROUTES = (
     "investigate -.-> investigate;",
     "investigate -.-> diagnose;",
     "investigate -.-> escalate;",
-    "diagnose -.-> finalize;",
+    "diagnose -.-> propose;",
     "diagnose -.-> escalate;",
+    "propose -.-> approve;",
+    "propose -.-> escalate;",
+    "approve -.-> apply;",
+    "approve -.-> escalate;",
+    "apply -.-> verify;",
+    "apply -.-> escalate;",
+    "verify -.-> finalize;",
+    "verify -.-> investigate;",  # a fix that did not clear the alert: look again
+    "verify -.-> escalate;",
     "finalize --> __end__;",
     "escalate --> __end__;",
 )
@@ -32,7 +41,14 @@ def test_diagram_marks_routing_decisions_as_conditional() -> None:
     """Dotted edges come from `route_after_*`; solid ones are fixed."""
     conditional = [edge for edge in _edges(mermaid_diagram()) if "-.->" in edge]
 
-    assert {edge.split()[0] for edge in conditional} == {"investigate", "diagnose"}
+    sources = {edge.split()[0] for edge in conditional}
+    assert sources == {"investigate", "diagnose", "propose", "approve", "apply", "verify"}
+
+
+def test_only_verify_leads_to_finalize() -> None:
+    into_finalize = [e for e in _edges(mermaid_diagram()) if e.endswith("finalize;")]
+
+    assert into_finalize == ["verify -.-> finalize;"]
 
 
 def test_readme_shows_the_diagram_langgraph_draws() -> None:

@@ -1,4 +1,4 @@
-"""Prompts v3 (SPEC §6): required content, and no hint of any scenario's answer."""
+"""Prompts v4 (SPEC §6): required content, and no hint of any scenario's answer."""
 
 import re
 
@@ -9,21 +9,31 @@ from responder.agent.prompts import (
     PROMPT_VERSION,
     alert_message,
     evidence_repair_prompt,
+    retry_message,
     system_prompt,
 )
 from responder.config import BudgetConfig
 from responder.sim.generator import generate
-from responder.types import ActionName, FaultType
+from responder.types import ActionName, FaultType, VerifyResult
 
 BUDGET = BudgetConfig(
     max_tool_calls=12, max_llm_calls=20, max_tokens=60000, max_fix_attempts=2, max_cost_usd=0.5
 )
 SYSTEM = system_prompt(BUDGET)
-ALL_PROMPTS = [SYSTEM, DIAGNOSE_PROMPT, evidence_repair_prompt(["evidence 1: example problem"])]
+RESULT = VerifyResult(
+    resolved=False, metric="api.error_rate", value_before=9.5, value_after=8.25, window_minutes=5
+)
+RETRY = retry_message(1, 'restart_service {"service": "api"}', 300, RESULT, now=305)
+ALL_PROMPTS = [
+    SYSTEM,
+    DIAGNOSE_PROMPT,
+    evidence_repair_prompt(["evidence 1: example problem"]),
+    RETRY,
+]
 
 
 def test_version_is_set() -> None:
-    assert PROMPT_VERSION == "v3"
+    assert PROMPT_VERSION == "v4"
 
 
 @pytest.mark.parametrize(
@@ -40,6 +50,8 @@ def test_version_is_set() -> None:
         "follow errors to the service that causes them",  # the alert is not always the cause
         "create the index again",  # the one exception to preferring a rollback
         "propose one fix, or none when the cause is outside this system",  # the task, up front
+        "Do not propose the same fix again",  # v4: a fix that did not verify is not retried
+        "fix the resource itself",  # v4: a resource that runs out needs no deploy to blame
     ],
 )
 def test_system_prompt_covers_the_spec(required: str) -> None:
@@ -79,3 +91,12 @@ def test_alert_message_has_the_alert_but_not_the_scenario() -> None:
     assert f"minute {scenario.alert.fired_at}" in text
     assert scenario.id not in text
     assert (scenario.ground_truth.culprit_ref or "-") not in text
+
+
+def test_the_retry_message_states_what_the_harness_applied_and_saw() -> None:
+    assert RETRY.startswith("Fix attempt 1 did not clear the alert.")
+    assert 'restart_service {"service": "api"} at minute 300' in RETRY
+    assert "from 9.5 to 8.25" in RETRY and "last 5 minutes" in RETRY
+    assert "not resolved" in RETRY
+    assert "It is now minute 305." in RETRY
+    assert '"unknown"' in RETRY  # escalating stays an option

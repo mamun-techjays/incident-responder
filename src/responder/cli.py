@@ -1,8 +1,9 @@
 """Command-line entry point (`responder`, SPEC §10).
 
-`sim list|show` inspects the simulator; `run` runs one incident, prints its diagnosis and writes
-its trace. `golden` runs the fixed golden set and `raw-loop` runs the no-framework spike
-(ADR-0008). `eval`, `report` and `gate` arrive in M3.
+`sim list|show` inspects the simulator; `run` runs one incident, prints its diagnosis, asks for
+approval of the proposed fix, applies and verifies it, and writes its trace. `golden` runs the
+fixed golden set and `raw-loop` runs the no-framework spike (ADR-0008). `eval`, `report` and
+`gate` arrive in M3.
 
 Settings come from the environment, after `--env-file` (default `.env`) is loaded; variables
 already set win:
@@ -13,11 +14,16 @@ already set win:
 Model output, log lines, config and deploy notes are untrusted. They are printed as plain text
 with control characters replaced, so they cannot drive the terminal.
 
+Approval (`run --approve`): `interactive` (the default) shows the proposed fix and asks y/N at the
+terminal; with no terminal, or on Ctrl-C or end of input at the prompt, the fix is denied. `auto`
+approves every fix without asking, which is only for the simulator; the trace records who approved.
+
 Exit codes: 0 the run finished (an escalation is a valid outcome); 1 a golden-set case failed;
 2 a usage, config, simulator or model-call error; 3 the run stopped on a budget.
 """
 
 import re
+import sys
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Final, NoReturn, get_args
@@ -28,9 +34,11 @@ from responder.agent.evidence import describe_ref
 from responder.agent.nodes.escalate import tried_steps
 from responder.agent.nodes.finalize import describe_action
 from responder.agent.raw_loop import DEFAULT_MAX_STEPS, RawLoopResult, run_raw_loop
+from responder.agent.state import FixAttempt
 from responder.config import DEFAULT_ENV_PATH, load_agent_config, load_env_file
 from responder.errors import ConfigError, LLMError, SimError
 from responder.evals.golden import DEFAULT_GOLDEN_PATH, CaseResult, load_golden_set, run_golden_set
+from responder.harness.approval import ApprovalPolicy, AutoApproveSandbox, InteractiveApproval
 from responder.incident import IncidentRun, ModelInfo, run_incident
 from responder.llm.client import LLMClient
 from responder.settings import offline, open_model, trace_dir
@@ -38,7 +46,15 @@ from responder.sim.generator import SUPPORTED_DIFFICULTIES, SUPPORTED_FAULTS, ge
 from responder.sim.scenario import Difficulty, Scenario
 from responder.sim.view import WorldView
 from responder.sim.world import World
-from responder.types import Alert, Diagnosis, FaultName, Outcome, RunResult, ToolRecord
+from responder.types import (
+    Alert,
+    ApprovalRequest,
+    Diagnosis,
+    FaultName,
+    Outcome,
+    RunResult,
+    ToolRecord,
+)
 
 EXIT_FAILED: Final = 1
 EXIT_USAGE: Final = 2
@@ -137,17 +153,32 @@ def run(
     difficulty: DifficultyOption = "medium",
     model: ModelOption = None,
     approve: Annotated[
-        Approve | None, typer.Option(help="Approval mode. Accepted now; used from M2.")
-    ] = None,
+        Approve,
+        typer.Option(
+            help="interactive: ask y/N before a fix is applied (denied with no terminal). "
+            "auto: approve fixes in the simulator sandbox without asking."
+        ),
+    ] = Approve.INTERACTIVE,
 ) -> None:
-    """Run the agent on one generated incident and print its diagnosis."""
-    if approve is not None:
-        typer.echo("note: approval is not used before M2, because no fix is applied yet.")
+    """Run the agent on one generated incident: diagnose, approve, apply and verify a fix."""
+    if approve is Approve.INTERACTIVE and not _stdin_is_tty():
+        typer.echo(
+            "note: no terminal to ask for approval, so any fix will be denied. "
+            "Pass --approve auto to approve fixes in the simulator sandbox."
+        )
     try:
         agent_config = load_agent_config()
         llm, info = _model(model)
         world, scenario = _generate(seed, fault, difficulty)
-        incident = run_incident(world, scenario, llm, info, agent_config, trace_dir=trace_dir())
+        incident = run_incident(
+            world,
+            scenario,
+            llm,
+            info,
+            agent_config,
+            trace_dir=trace_dir(),
+            approval=_approval(approve),
+        )
     except (ConfigError, SimError, LLMError) as exc:
         _fail(exc)
     _print_run(incident, info)
@@ -213,6 +244,37 @@ def raw_loop(
     _print_raw_loop(result)
 
 
+def _approval(mode: Approve) -> ApprovalPolicy:
+    if mode is Approve.AUTO:
+        return AutoApproveSandbox()
+    return InteractiveApproval(confirm=_confirm, is_tty=_stdin_is_tty)
+
+
+def _stdin_is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _confirm(request: ApprovalRequest) -> bool:
+    """Show the proposed fix and ask. Ctrl-C or end of input at the prompt is a denial."""
+    typer.echo("")
+    typer.echo(f"Approval needed for fix attempt {request.attempt}:")
+    typer.echo(f"  {printable(describe_action(request.action))}")
+    typer.echo(f"  why (model text): {printable(request.action.rationale)}")
+    typer.echo(f"  diagnosis (model text): {printable(request.diagnosis_summary)}")
+    for item in request.evidence:
+        typer.echo(
+            f"  evidence: {printable(item.tool_call_id)} {printable(item.ref)}: "
+            f"{printable(item.claim)}"
+        )
+    for flag in request.flags:
+        typer.echo(f"  flagged: {printable(flag)}")
+    try:
+        return typer.confirm("Apply this fix in the sandbox?", default=False)
+    except typer.Abort:
+        typer.echo("")
+        return False
+
+
 def _model(alias: str | None) -> tuple[LLMClient, ModelInfo]:
     if alias is not None and offline():
         typer.echo("note: RESPONDER_LLM=fake, so the offline scripted model runs, not --model.")
@@ -268,13 +330,47 @@ def _print_run(incident: IncidentRun, model: ModelInfo) -> None:
 
     if result.diagnosis is not None:
         _print_diagnosis(result.diagnosis, state.tool_records)
+    if state.attempts:
+        typer.echo("")
+    for attempt in state.attempts:
+        for line in _attempt_lines(attempt):
+            typer.echo(line)
 
     typer.echo("")
     typer.echo(_outcome_line(result))
     typer.echo(f"Trace: {result.trace_path}")
 
 
-def _print_diagnosis(diagnosis: Diagnosis, tool_records: tuple[ToolRecord, ...]) -> None:
+def _attempt_lines(attempt: FixAttempt) -> list[str]:
+    decision = attempt.decision
+    verdict = "approved" if decision.approved else "denied"
+    lines = [
+        f"Fix {attempt.number}: {printable(describe_action(attempt.action))}, {verdict} by "
+        f"{decision.approver} ({printable(decision.reason)})."
+    ]
+    effect = attempt.effect
+    if effect is not None:
+        lines.append(
+            f"  Applied at minute {effect.applied_at} with token {effect.token_id}, "
+            f"effective from minute {effect.effective_from}."
+        )
+    verified = attempt.verification
+    if verified is not None:
+        cleared = (
+            "the alert cleared"
+            if verified.resolved
+            else "it did not stay within the threshold, so the alert did not clear"
+        )
+        lines.append(
+            f"  Verified: {verified.metric} went from {verified.value_before:g} to "
+            f"{verified.value_after:g}; over the last {verified.window_minutes} minutes {cleared}."
+        )
+    return lines
+
+
+def _print_diagnosis(
+    diagnosis: Diagnosis, tool_records: tuple[ToolRecord, ...], fix_label: str = "Proposed fix"
+) -> None:
     records = {record.id: record for record in tool_records}
     typer.echo("")
     typer.echo(
@@ -295,7 +391,7 @@ def _print_diagnosis(diagnosis: Diagnosis, tool_records: tuple[ToolRecord, ...])
             typer.echo(f"     shows: {printable(shown)}")
     if diagnosis.proposed_fix is not None:
         fix = diagnosis.proposed_fix
-        typer.echo(f"Proposed fix (not applied): {printable(describe_action(fix))}")
+        typer.echo(f"{fix_label}: {printable(describe_action(fix))}")
         typer.echo(f"  {printable(fix.rationale)}")
 
 
@@ -310,7 +406,7 @@ def _print_raw_loop(result: RawLoopResult) -> None:
             typer.echo(f"Step {step.number}: no tool call, investigation done")
     if result.diagnosis is not None:
         records = tuple(record for step in result.steps for record in step.records)
-        _print_diagnosis(result.diagnosis, records)
+        _print_diagnosis(result.diagnosis, records, "Proposed fix (not applied by the raw loop)")
     typer.echo("")
     typer.echo(f"Stopped: {result.stop}. {result.llm_calls} model calls, ${result.cost_usd:.4f}.")
     for problem in result.problems:
@@ -328,20 +424,25 @@ def _print_case(scored: CaseResult) -> None:
             f", {printable(describe_action(fix))}" if fix is not None else ""
         )
     usage = f"${run.usage.cost_usd:.4f} {run.usage.wall_seconds:.1f}s"
-    typer.echo(f"{verdict} {scored.case.id:<28} {answer}  {usage}")
+    typer.echo(f"{verdict} {scored.case.id:<28} {answer}  [{_ended(run)}]  {usage}")
     for problem in scored.problems:
         typer.echo(f"     {printable(problem)}")
 
 
-def _outcome_line(result: RunResult) -> str:
+def _ended(result: RunResult) -> str:
+    """How the run ended, in a word or two: `resolved`, `escalated (denied)`, ..."""
     escalation = result.escalation
     if result.outcome is Outcome.RESOLVED or escalation is None:
+        return result.outcome.value
+    return f"{result.outcome.value} ({escalation.reason})"
+
+
+def _outcome_line(result: RunResult) -> str:
+    escalation = result.escalation
+    if result.outcome is Outcome.RESOLVED:
+        return "Outcome: resolved. The fix was applied and verify saw the alert clear."
+    if escalation is None:
         return f"Outcome: {result.outcome.value}."
-    if escalation.reason == "unverified":
-        return (
-            "Outcome: escalated (unverified). Diagnosis ready, fix not applied: "
-            "a human must review it and act."
-        )
     if escalation.reason == "external_cause":
         return (
             f"Outcome: escalated (external cause). {printable(escalation.summary)} "

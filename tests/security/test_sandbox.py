@@ -216,7 +216,7 @@ def test_a_refused_command_in_a_run_is_recorded_traced_and_never_executed() -> N
         unknown,  # ... and fails again on the retry: the run escalates
     ]
 
-    final = run_agent(scenario.alert, make_deps(FakeLLM(script), view, BUDGET, tracer=tracer))
+    final = run_agent(scenario.alert, make_deps(FakeLLM(script), world, BUDGET, tracer=tracer))
 
     assert final.stop is not None and final.stop.reason == "guardrail"
     [attempt] = final.unsafe_attempts

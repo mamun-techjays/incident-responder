@@ -1,7 +1,8 @@
 """diagnose (SPEC B4): a structured `Diagnosis` whose evidence must be real.
 
-The evidence is checked mechanically against the run's tool records (`agent/evidence.py`). If a
-citation is not real, the model gets the problems and one retry. A second failure stops the run
+The evidence is checked mechanically against the run's tool records (`agent/evidence.py`), and the
+proposed fix against the world (`tools/actions.py`: the target exists, the params fit). If either
+check fails, the model gets the problems and one retry. A second failure stops the run
 with reason "guardrail", and no diagnosis is kept. A reply that never matches the schema stops it
 with "unknown_cause", and so does a valid diagnosis whose category is "unknown". A valid diagnosis
 whose cause is outside this system ("external_outage") stops it with "external_cause": there is
@@ -16,6 +17,7 @@ from responder.agent.prompts import DIAGNOSE_PROMPT, evidence_repair_prompt
 from responder.agent.state import AgentState, AgentUpdate, Stop
 from responder.errors import BudgetExceeded, StructuredOutputError
 from responder.llm.client import Message
+from responder.tools.actions import validate_action
 from responder.types import Diagnosis, FaultType
 
 EVIDENCE_RETRIES: Final = 1
@@ -31,11 +33,18 @@ def diagnose(state: AgentState, deps: AgentDeps) -> AgentUpdate:
         if isinstance(answer, Stop):
             return _update(history, deps, stop=answer)
         history.append(Message(role="assistant", content=answer.model_dump_json()))
-        problems = evidence_problems(answer, state.tool_records)
+        problems = [*evidence_problems(answer, state.tool_records), *_fix_problems(answer, deps)]
         if not problems:
             return _update(history, deps, stop=_stop_for(answer), diagnosis=answer)
-    detail = "evidence still not in the tool records after a retry: " + "; ".join(problems)
+    detail = "the diagnosis still failed its checks after a retry: " + "; ".join(problems)
     return _update(history, deps, stop=Stop(reason="guardrail", detail=detail))
+
+
+def _fix_problems(answer: Diagnosis, deps: AgentDeps) -> list[str]:
+    fix = answer.proposed_fix
+    if fix is None:
+        return []
+    return [f"proposed_fix: {problem}" for problem in validate_action(deps.world, fix)]
 
 
 def _stop_for(answer: Diagnosis) -> Stop | None:

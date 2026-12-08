@@ -218,3 +218,43 @@ def test_only_world_apply_calls_apply_action() -> None:
     callers = _callers_of({"_apply_action"})
 
     assert callers and all(c.startswith("sim/world.py:") for c in callers), callers
+
+
+# --- inside the agent: each harness part is reached from one node only (T2.3) ------------------
+
+
+def _attribute_users(attr: str, under: Path) -> set[str]:
+    """Files under `under` that read `<something>.<attr>`."""
+    users = set()
+    for path in sorted(under.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Attribute) and node.attr == attr:
+                users.add(str(path.relative_to(SRC)))
+    return users
+
+
+@pytest.mark.parametrize(
+    ("attr", "only"),
+    [
+        ("executor", {"agent/nodes/apply.py"}),
+        ("broker", {"agent/nodes/apply.py"}),
+        ("verifier", {"agent/nodes/verify.py"}),
+        ("gate", {"agent/nodes/approve.py"}),
+        ("pending", {"agent/nodes/approve.py", "agent/nodes/apply.py"}),
+    ],
+)
+def test_each_harness_part_is_used_by_one_agent_node(attr: str, only: set[str]) -> None:
+    assert _attribute_users(attr, SRC / "agent") == only
+
+
+def test_only_finalize_can_say_resolved() -> None:
+    assert _attribute_users("RESOLVED", SRC / "agent") == {"agent/nodes/finalize.py"}
+
+
+def test_no_agent_module_imports_the_raw_world() -> None:
+    importers = set()
+    for path in sorted((SRC / "agent").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom) and node.module == "responder.sim.world":
+                importers.add(str(path.relative_to(SRC)))
+    assert importers == {"agent/deps.py"}  # it hands the World to the executor and verifier

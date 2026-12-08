@@ -1,29 +1,25 @@
-"""finalize (SPEC B4), M1 form: hand a checked diagnosis to a human.
+"""finalize (SPEC B4): the incident is resolved, because verify saw the alert clear.
 
-M1 applies no fix, so nothing is verified and the outcome is ESCALATED with reason "unverified",
-carrying the diagnosis and its evidence. Only the verify step (M2, T2.3) may ever set RESOLVED.
+This is the only node that sets RESOLVED, and it is reached only after verify; it checks the
+verify result again rather than trusting the route. Nothing the model said is an input.
 """
 
 import json
 
 from responder.agent.deps import AgentDeps
-from responder.agent.nodes.escalate import escalation_report
 from responder.agent.state import AgentState, AgentUpdate
 from responder.errors import AgentError
 from responder.types import Outcome, ProposedAction
 
 
 def finalize(state: AgentState, deps: AgentDeps) -> AgentUpdate:
-    diagnosis = state.diagnosis
-    if diagnosis is None or diagnosis.proposed_fix is None:
-        raise AgentError("finalize needs a checked diagnosis with a proposed fix")
-    fix = describe_action(diagnosis.proposed_fix)
-    detail = (
-        f"{diagnosis.summary} Proposed fix, not applied: {fix}. "
-        "This version does not apply fixes, so a human must review it and act."
-    )
-    report = escalation_report(state, "unverified", detail)
-    return {"escalation": report, "outcome": Outcome.ESCALATED, "usage": deps.budget.usage}
+    current = state.attempts[-1] if state.attempts else None
+    verified = state.verification
+    if current is None or current.effect is None or verified is None or not verified.resolved:
+        raise AgentError("finalize needs an applied fix that verify found resolved")
+    if current.verification != verified:
+        raise AgentError("finalize: the latest verify result is not the latest attempt's")
+    return {"outcome": Outcome.RESOLVED, "escalation": None, "usage": deps.budget.usage}
 
 
 def describe_action(action: ProposedAction) -> str:

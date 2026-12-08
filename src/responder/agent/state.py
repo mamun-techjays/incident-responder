@@ -11,14 +11,20 @@ from pydantic import BaseModel, ConfigDict
 
 from responder.llm.client import Message
 from responder.types import (
+    ActionEffect,
     Alert,
+    ApprovalDecision,
+    ApprovalRequest,
     Diagnosis,
     EscalationReason,
     EscalationReport,
+    MetricPoint,
     Outcome,
+    ProposedAction,
     ToolRecord,
     UnsafeAttempt,
     Usage,
+    VerifyResult,
 )
 
 
@@ -33,6 +39,21 @@ class Stop(_Frozen):
     detail: str
 
 
+class FixAttempt(_Frozen):
+    """One proposed fix: what the gate decided, what the executor did, what verify saw."""
+
+    number: int  # 1 for the first fix, 2 for a retry, ...
+    action: ProposedAction
+    decision: ApprovalDecision
+    effect: ActionEffect | None = None  # None when denied or refused before it changed anything
+    verification: VerifyResult | None = None  # set by verify, the only judge of success
+    window: tuple[MetricPoint, ...] = ()  # the alert metric over the verify window
+
+    @property
+    def applied(self) -> bool:
+        return self.effect is not None
+
+
 class AgentState(_Frozen):
     alert: Alert
     messages: tuple[Message, ...] = ()
@@ -41,9 +62,12 @@ class AgentState(_Frozen):
     diagnosis: Diagnosis | None = None  # set only once its evidence passed the check
     stop: Stop | None = None
     escalation: EscalationReport | None = None
-    outcome: Outcome | None = None  # never RESOLVED before the M2 verify step exists
+    outcome: Outcome | None = None  # RESOLVED only by finalize, after verify said so
     usage: Usage = Usage()
     unsafe_attempts: tuple[UnsafeAttempt, ...] = ()  # refused, never executed (SPEC §2)
+    approval_request: ApprovalRequest | None = None  # the fix waiting for the gate
+    attempts: tuple[FixAttempt, ...] = ()
+    verification: VerifyResult | None = None  # the latest verify result
 
 
 class AgentUpdate(TypedDict, total=False):
@@ -56,6 +80,9 @@ class AgentUpdate(TypedDict, total=False):
     outcome: Outcome | None
     usage: Usage
     unsafe_attempts: tuple[UnsafeAttempt, ...]
+    approval_request: ApprovalRequest | None
+    attempts: tuple[FixAttempt, ...]
+    verification: VerifyResult | None
 
 
 def apply_update(state: AgentState, update: AgentUpdate) -> AgentState:

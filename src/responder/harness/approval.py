@@ -124,6 +124,37 @@ class InteractiveApproval:
         )
 
 
+class PendingApproval:
+    """Holds one approved action between the approve and apply steps of a run.
+
+    Agent state is plain data (the UI pauses and resumes it, T2.11), and an `ApprovedAction` can be
+    neither copied nor pickled, so the approval waits here, in the run's deps. Holding one does not
+    let anything run: the executor still checks it with the gate and redeems a broker token.
+    """
+
+    __slots__ = ("_held",)
+
+    def __init__(self) -> None:
+        self._held: ApprovedAction | None = None
+
+    @property
+    def waiting(self) -> bool:
+        return self._held is not None
+
+    def hold(self, approved: ApprovedAction) -> None:
+        if self._held is not None:
+            raise ApprovalError("an approved action is already waiting to be applied")
+        self._held = approved
+
+    def take(self) -> ApprovedAction:
+        """The waiting approval, which then stops waiting. Raises if none is waiting."""
+        approved = self._held
+        if approved is None:
+            raise ApprovalError("no approved action is waiting to be applied")
+        self._held = None
+        return approved
+
+
 class ApprovalGate:
     """Asks the policy and, on approval, issues the only kind of object the executor accepts."""
 

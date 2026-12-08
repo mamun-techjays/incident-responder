@@ -24,7 +24,15 @@ from responder.incident import ModelInfo, run_incident
 from responder.llm.client import LLMClient
 from responder.llm.fake import FakeLLM
 from responder.sim.generator import SUPPORTED_FAULTS, generate
-from responder.types import ActionName, FaultName, FaultType, ProposedAction, RunResult
+from responder.types import (
+    ActionName,
+    EscalationReport,
+    FaultName,
+    FaultType,
+    Outcome,
+    ProposedAction,
+    RunResult,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -141,9 +149,12 @@ def test_a_fix_outside_the_accepted_list_fails(tmp_path: Path) -> None:
 
 def test_a_run_with_no_diagnosis_fails(tmp_path: Path) -> None:
     case = _case()
-    result = _scripted_result(case, tmp_path).model_copy(update={"diagnosis": None})
+    stopped = EscalationReport(reason="guardrail", tried=[], evidence=[], summary="stopped")
+    result = _scripted_result(case, tmp_path).model_copy(
+        update={"diagnosis": None, "outcome": Outcome.ESCALATED, "escalation": stopped}
+    )
 
-    assert score(case, result) == ["no diagnosis: escalated (unverified)"]
+    assert score(case, result) == ["no diagnosis: escalated (guardrail)"]
 
 
 def test_a_diagnosis_with_no_fix_fails(tmp_path: Path) -> None:

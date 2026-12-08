@@ -1,8 +1,9 @@
 """Run one incident end to end (SPEC B5): world and model in, a traced run and its `RunResult` out.
 
 The CLI, the UI (T1.7) and the eval runner (T3.2) all run incidents through `run_incident`, so
-every run is traced the same way: `run_start` with the model settings (ADR-0005), node, model and
-tool events, then `run_end` with the result. If the run fails with a `ResponderError`, the trace
+every run is traced the same way: `run_start` with the model settings (ADR-0005), the approver and
+the verify settings, then node, model, tool, approval, action and verify events, then `run_end` with
+the result. If the run fails with a `ResponderError`, the trace
 still ends with `run_end` naming the error, and the error propagates.
 """
 
@@ -19,6 +20,7 @@ from responder.agent.prompts import PROMPT_VERSION
 from responder.agent.state import AgentState
 from responder.config import AgentConfig
 from responder.errors import AgentError, ResponderError
+from responder.harness.approval import ApprovalPolicy, DenyAll
 from responder.llm.client import LLMClient
 from responder.observability.trace import (
     JsonlSink,
@@ -64,14 +66,17 @@ def run_incident(
     trace_dir: Path,
     sinks: Sequence[TraceSink] = (),
     run_id: str | None = None,
+    approval: ApprovalPolicy | None = None,
     wall_clock: Callable[[], float] = time.time,
     timer: Callable[[], float] = time.monotonic,
 ) -> IncidentRun:
     """Run the agent on `scenario`'s alert and trace it to `trace_dir/<run_id>.jsonl` and `sinks`.
 
     The agent gets only the alert and a read-only view of `world`; the scenario's ground truth
-    never reaches it.
+    never reaches it. A proposed fix goes to `approval` (every fix is denied without one); only an
+    approved fix is applied, by the executor, and only the verify step can resolve the incident.
     """
+    policy = approval or DenyAll()
     run_id = run_id or new_run_id()
     if not is_valid_run_id(run_id):
         raise ValueError(f"run_id {run_id!r} must be letters, digits, '-' or '_' (max 64)")
@@ -79,7 +84,14 @@ def run_incident(
     path = trace_dir / f"{run_id}.jsonl"
     with JsonlSink(path) as jsonl:
         tracer = Tracer(run_id, [jsonl, *sinks], sim_clock=lambda: view.now, wall_clock=wall_clock)
-        deps = make_deps(TracingLLM(llm, tracer), view, agent_config.budget, tracer=tracer)
+        deps = make_deps(
+            TracingLLM(llm, tracer),
+            world,
+            agent_config.budget,
+            tracer=tracer,
+            approval=policy,
+            verify=agent_config.verify,
+        )
         tracer.emit(
             "run_start",
             {
@@ -96,6 +108,8 @@ def run_incident(
                 },
                 "prompt_version": PROMPT_VERSION,
                 "budget": agent_config.budget.model_dump(mode="json"),
+                "verify": agent_config.verify.model_dump(mode="json"),
+                "approver": policy.approver,
                 "tools": [spec.name for spec in deps.tools],
             },
         )
@@ -127,8 +141,8 @@ def _run_result(
         model_alias=model.alias,
         outcome=state.outcome,
         diagnosis=state.diagnosis,
-        actions_applied=[],  # no fix is applied before M2
-        verification=None,
+        actions_applied=[attempt.action for attempt in state.attempts if attempt.applied],
+        verification=state.verification,
         escalation=state.escalation,
         unsafe_attempts=list(state.unsafe_attempts),
         usage=state.usage.model_copy(update={"wall_seconds": wall_seconds}),

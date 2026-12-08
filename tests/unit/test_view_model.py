@@ -15,6 +15,7 @@ from pydantic import JsonValue
 
 from responder.agent.scripted import SCRIPTED_MODEL, scripted_llm
 from responder.config import load_agent_config
+from responder.harness.approval import AutoApproveSandbox
 from responder.incident import IncidentRun, run_incident
 from responder.observability.trace import (
     WITHHELD,
@@ -74,6 +75,7 @@ def traced(tmp_path_factory: pytest.TempPathFactory) -> Traced:
         trace_dir=tmp_path_factory.mktemp("traces"),
         sinks=[sink],
         run_id=RUN_ID,
+        approval=AutoApproveSandbox(),
     )
     return Traced(run=run, live=sink.events, path=Path(run.result.trace_path))
 
@@ -185,7 +187,16 @@ def test_steps_follow_the_trace(traced: Traced, view: RunView) -> None:
 
     assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
     assert [step.call_id for step in tools] == [r.id for r in traced.run.state.tool_records]
-    assert phases == ["Triage", "Investigate", "Investigate", "Investigate", "Diagnose", "Finalize"]
+    assert phases == [
+        "Triage",
+        *["Investigate"] * 3,
+        "Diagnose",
+        "Propose fix",
+        "Approve",
+        "Apply",
+        "Verify",
+        "Finalize",
+    ]
     kinds = [step.kind for step in view.steps]
     assert kinds.index("model") < kinds.index("tool")  # the model asks before the tools run
 
@@ -410,7 +421,7 @@ def test_a_trace_without_run_end_is_incomplete(traced: Traced) -> None:
 
     assert not view.complete
     assert view.diagnosis is not None and view.diagnosis.category is FAULT
-    assert view.outcome is not None and view.outcome.headline.startswith("Escalated (unverified)")
+    assert view.outcome is not None and view.outcome.headline.startswith("Resolved")
 
 
 def test_a_failed_run_keeps_its_error() -> None:

@@ -14,6 +14,7 @@ from responder.agent.prompts import PROMPT_VERSION
 from responder.agent.scripted import SCRIPTED_MODEL, scripted_llm
 from responder.config import AgentConfig, BudgetConfig, load_agent_config
 from responder.errors import LLMError
+from responder.harness.approval import ApprovalPolicy, AutoApproveSandbox
 from responder.incident import IncidentRun, ModelInfo, new_run_id, run_incident
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import MemorySink, TraceEvent, is_valid_run_id, read_trace
@@ -35,6 +36,7 @@ def _run(
     llm: FakeLLM | None = None,
     agent: AgentConfig = AGENT,
     sink: MemorySink | None = None,
+    approval: ApprovalPolicy | None = None,
 ) -> IncidentRun:
     world, scenario = generate(seed, fault, difficulty)
     return run_incident(
@@ -46,6 +48,7 @@ def _run(
         trace_dir=tmp_path,
         sinks=[sink] if sink else (),
         run_id=RUN_ID,
+        approval=approval or AutoApproveSandbox(),
     )
 
 
@@ -56,12 +59,28 @@ def test_a_run_returns_its_result_and_writes_its_trace(tmp_path: Path) -> None:
     assert result.run_id == RUN_ID
     assert result.scenario_id == "bad_config_deploy-medium-s7"
     assert result.model_alias == "fake"
-    assert result.outcome is Outcome.ESCALATED
-    assert result.escalation is not None and result.escalation.reason == "unverified"
+    assert result.outcome is Outcome.RESOLVED
+    assert result.escalation is None
     assert result.trace_path == str(tmp_path / f"{RUN_ID}.jsonl")
     assert Path(result.trace_path).is_file()
     assert result.usage.wall_seconds >= 0
-    assert result.actions_applied == [] and result.verification is None
+    assert result.diagnosis is not None
+    assert result.actions_applied == [result.diagnosis.proposed_fix]
+    assert result.verification is not None and result.verification.resolved
+
+
+def test_without_an_approval_policy_every_fix_is_denied(tmp_path: Path) -> None:
+    world, scenario = generate(7, FaultName.BAD_CONFIG_DEPLOY, "medium")
+
+    run = run_incident(
+        world, scenario, scripted_llm(), SCRIPTED_MODEL, AGENT, trace_dir=tmp_path, run_id=RUN_ID
+    )
+
+    assert run.result.escalation is not None and run.result.escalation.reason == "denied"
+    assert run.result.actions_applied == []
+    assert not world.is_resolved()
+    start = read_trace(Path(run.result.trace_path))[0].payload
+    assert start["approver"] == "deny_all"
 
 
 def test_trace_schema_of_a_real_run(tmp_path: Path) -> None:
@@ -83,6 +102,8 @@ def test_trace_schema_of_a_real_run(tmp_path: Path) -> None:
         "reasoning_effort": None,
     }
     assert start["prompt_version"] == PROMPT_VERSION
+    assert start["approver"] == "auto_sandbox"
+    assert start["verify"] == {"wait_min": 5, "window_min": 5}
     assert start["scenario_id"] == run.result.scenario_id
     assert (start["fault"], start["category"]) == ("bad_config_deploy", "bad_config_deploy")
 
@@ -90,6 +111,12 @@ def test_trace_schema_of_a_real_run(tmp_path: Path) -> None:
     _assert_nodes_pair_up(events)
     entered = [e.payload["node"] for e in events if e.type == "node_enter"]
     assert entered[0] == "triage" and entered[-1] == "finalize"
+
+    # the fix: approved, applied with a token, verified, in that order and matching the result
+    fix_events = [e for e in events if e.type in ("approval", "action_executed", "verify")]
+    assert [e.type for e in fix_events] == ["approval", "action_executed", "verify"]
+    assert fix_events[0].payload["decision"]["approver"] == "auto_sandbox"  # type: ignore[index,call-overload]
+    assert fix_events[2].payload["result"] == run.result.model_dump(mode="json")["verification"]
 
     # every tool call has its result, and together they are the run's tool records
     calls = [e.payload["id"] for e in events if e.type == "tool_call"]
@@ -134,6 +161,9 @@ def test_scripted_model_diagnoses_from_tool_results_alone(
         assert fix is None
     else:
         assert fix is not None and (fix.action, fix.params) == (truth.action, truth.params)
+        # approved in the sandbox, applied, and verified by the alert metric alone
+        assert run.result.outcome is Outcome.RESOLVED
+        assert run.result.actions_applied == [fix]
     assert evidence_problems(diagnosis, run.state.tool_records) == []
 
 

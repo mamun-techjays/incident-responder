@@ -8,7 +8,14 @@ import pytest
 from pydantic import JsonValue
 
 from responder.agent.deps import AgentDeps, make_deps
-from responder.agent.graph import route_after_diagnose, route_after_investigate
+from responder.agent.graph import (
+    route_after_apply,
+    route_after_approve,
+    route_after_diagnose,
+    route_after_investigate,
+    route_after_propose,
+    route_after_verify,
+)
 from responder.agent.nodes.diagnose import diagnose
 from responder.agent.nodes.escalate import escalate
 from responder.agent.nodes.finalize import finalize
@@ -17,11 +24,11 @@ from responder.agent.nodes.triage import triage
 from responder.agent.prompts import system_prompt
 from responder.agent.state import AgentState, Stop, apply_update
 from responder.config import BudgetConfig
+from responder.errors import AgentError
 from responder.llm.client import ToolCall, make_tool_call
 from responder.llm.fake import FakeLLM, Step, reply
 from responder.sim.generator import generate
-from responder.sim.view import WorldView
-from responder.types import ActionName, FaultName, FaultType, Outcome, ToolFailure
+from responder.types import FaultName, FaultType, Outcome, ToolFailure, VerifyResult
 
 SEED = 7
 SRC = Path(__file__).resolve().parents[2] / "src" / "responder"
@@ -41,7 +48,7 @@ GET_CULPRIT = reply(tool_calls=[_call("get_deploy", "c1", deploy_id=CULPRIT)])
 
 def _setup(script: list[Step], budget: BudgetConfig = BUDGET) -> AgentDeps:
     world, _ = generate(SEED, FaultName.BAD_CONFIG_DEPLOY, "medium")  # a fresh world per test
-    return make_deps(FakeLLM(script), WorldView(world), budget)
+    return make_deps(FakeLLM(script), world, budget)
 
 
 def _fake(deps: AgentDeps) -> FakeLLM:
@@ -67,7 +74,11 @@ def _diagnosis_json(*evidence: tuple[str, str], category: str = "bad_config_depl
     fix = (
         None
         if category in ("unknown", "external_outage")
-        else {"action": "rollback_deploy", "params": {"deploy_id": "x"}, "rationale": "undo it"}
+        else {
+            "action": "rollback_deploy",
+            "params": {"deploy_id": CULPRIT},
+            "rationale": "undo it",
+        }
     )
     return json.dumps(
         {
@@ -284,17 +295,36 @@ def test_escalate_reports_why_it_stopped_and_what_was_tried() -> None:
     assert state.escalation.evidence == []
 
 
-def test_finalize_hands_the_unverified_diagnosis_to_a_human() -> None:
+def test_finalize_refuses_without_a_resolved_verify_result() -> None:
     deps, state = _investigated([GOOD])
     state = apply_update(state, diagnose(state, deps))
 
-    state = apply_update(state, finalize(state, deps))
+    with pytest.raises(AgentError, match="verify found resolved"):
+        finalize(state, deps)  # a diagnosis alone never makes an incident resolved
 
-    assert state.outcome is Outcome.ESCALATED  # only the M2 verify step may ever say RESOLVED
-    assert state.escalation is not None and state.escalation.reason == "unverified"
-    assert state.diagnosis is not None
-    assert state.escalation.evidence == state.diagnosis.evidence
-    assert ActionName.ROLLBACK_DEPLOY.value in state.escalation.summary
+
+def test_diagnose_retries_when_the_fix_does_not_fit_the_system() -> None:
+    no_such_deploy = json.loads(_diagnosis_json(("tc_1", CULPRIT)))
+    no_such_deploy["proposed_fix"]["params"] = {"deploy_id": "d-000000"}
+    deps, state = _investigated([reply(json.dumps(no_such_deploy)), GOOD])
+
+    state = apply_update(state, diagnose(state, deps))
+
+    assert state.diagnosis is not None and state.stop is None
+    repair_request = _fake(deps).requests[-1].messages[-1].content
+    assert "proposed_fix: deploy_id is not a deploy in this system" in repair_request
+
+
+def test_diagnose_stops_when_the_fix_still_does_not_fit_after_the_retry() -> None:
+    no_such_deploy = json.loads(_diagnosis_json(("tc_1", CULPRIT)))
+    no_such_deploy["proposed_fix"]["params"] = {"deploy_id": "d-000000"}
+    deps, state = _investigated([reply(json.dumps(no_such_deploy))] * 2)
+
+    state = apply_update(state, diagnose(state, deps))
+
+    assert state.diagnosis is None
+    assert state.stop is not None and state.stop.reason == "guardrail"
+    assert "proposed_fix: deploy_id is not a deploy" in state.stop.detail
 
 
 # --- routing and structure --------------------------------------------------------------------
@@ -308,8 +338,26 @@ def test_routing() -> None:
     assert route_after_investigate(state) == "investigate"
     assert route_after_investigate(done) == "diagnose"
     assert route_after_investigate(stopped) == "escalate"
-    assert route_after_diagnose(state) == "finalize"
+    assert route_after_diagnose(state) == "propose"
     assert route_after_diagnose(stopped) == "escalate"
+    for route, onward in (
+        (route_after_propose, "approve"),
+        (route_after_approve, "apply"),
+        (route_after_apply, "verify"),
+    ):
+        assert route(state) == onward
+        assert route(stopped) == "escalate"
+    resolved = VerifyResult(
+        resolved=True, metric="api.error_rate", value_before=9, value_after=0.5, window_minutes=5
+    )
+    unresolved = resolved.model_copy(update={"resolved": False})
+    assert route_after_verify(state.model_copy(update={"verification": resolved})) == "finalize"
+    assert route_after_verify(state.model_copy(update={"verification": unresolved})) == (
+        "investigate"
+    )
+    assert route_after_verify(state) == "investigate"  # no result is never success
+    stopped_after = stopped.model_copy(update={"verification": unresolved})
+    assert route_after_verify(stopped_after) == "escalate"
 
 
 @pytest.mark.parametrize(

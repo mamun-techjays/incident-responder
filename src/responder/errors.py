@@ -7,7 +7,9 @@ from responder.types import ToolErrorCode
 if TYPE_CHECKING:
     from responder.llm.client import LLMResponse
 
-BudgetLimit = Literal["max_tool_calls", "max_llm_calls", "max_tokens", "max_cost_usd"]
+BudgetLimit = Literal[
+    "max_tool_calls", "max_llm_calls", "max_tokens", "max_cost_usd", "max_fix_attempts"
+]
 
 
 class ResponderError(Exception):

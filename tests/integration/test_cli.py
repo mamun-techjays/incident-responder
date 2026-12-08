@@ -16,7 +16,7 @@ from responder.evals.golden import load_golden_set
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import read_trace
 from responder.sim.generator import SUPPORTED_FAULTS, generate
-from responder.types import FaultName
+from responder.types import FaultName, FaultType
 
 pytestmark = pytest.mark.integration
 
@@ -26,14 +26,18 @@ CULPRIT = SCENARIO.ground_truth.culprit_ref or ""
 
 
 def _invoke(
-    tmp_path: Path, *args: str, llm: str | None = "fake", env_file_text: str = ""
+    tmp_path: Path,
+    *args: str,
+    llm: str | None = "fake",
+    env_file_text: str = "",
+    stdin: str | None = None,
 ) -> Result:
     env_file = tmp_path / "test.env"
     env_file.write_text(env_file_text)
     env = {"RESPONDER_LLM": llm, "RESPONDER_TRACE_DIR": str(tmp_path / "traces")}
     if "RESPONDER_TRACE_DIR" in env_file_text:
         env["RESPONDER_TRACE_DIR"] = None  # let the env file set it
-    return CliRunner().invoke(app, ["--env-file", str(env_file), *args], env=env)
+    return CliRunner().invoke(app, ["--env-file", str(env_file), *args], env=env, input=stdin)
 
 
 def _trace_files(directory: Path) -> list[Path]:
@@ -72,15 +76,18 @@ def test_sim_show_hides_the_answer_unless_asked(tmp_path: Path) -> None:
 
 
 def test_run_prints_a_cited_diagnosis_and_writes_a_trace(tmp_path: Path) -> None:
-    result = _invoke(tmp_path, *RUN, "--model", "primary")
+    result = _invoke(tmp_path, *RUN, "--model", "primary", "--approve", "auto")
 
     assert result.exit_code == 0, result.output
     out = result.output
     assert "Diagnosis: bad_config_deploy in api" in out
     assert "Evidence" in out and "tc_" in out
     assert "db.pool.max_connections: 100 -> 5" in out  # what a citation points at
-    assert f'rollback_deploy {{"deploy_id": "{CULPRIT}"}}' in out
-    assert "not applied" in out
+    assert f'Proposed fix: rollback_deploy {{"deploy_id": "{CULPRIT}"}}' in out
+    assert "approved by auto_sandbox" in out
+    assert "Applied at minute" in out and "token tok_1" in out
+    assert "Verified: api.error_rate went from" in out and "the alert cleared" in out
+    assert "Outcome: resolved." in out
     traces = _trace_files(tmp_path / "traces")
     assert len(traces) == 1 and str(traces[0]) in out
     assert read_trace(traces[0])[-1].type == "run_end"
@@ -101,11 +108,23 @@ NEW_INCIDENTS = [
 def test_run_diagnoses_each_new_incident_offline(
     tmp_path: Path, fault: str, diagnosis: str, fix: str
 ) -> None:
-    result = _invoke(tmp_path, "run", "--seed", "21", "--fault", fault, "--difficulty", "medium")
+    result = _invoke(
+        tmp_path,
+        "run",
+        "--seed",
+        "21",
+        "--fault",
+        fault,
+        "--difficulty",
+        "medium",
+        "--approve",
+        "auto",
+    )
 
     assert result.exit_code == 0, result.output
     assert f"Diagnosis: {diagnosis}" in result.output
     assert fix in result.output
+    assert "Outcome: resolved." in result.output
 
 
 def test_run_reports_an_outside_cause_with_no_fix(tmp_path: Path) -> None:
@@ -127,11 +146,42 @@ def test_run_reads_settings_from_the_env_file(tmp_path: Path) -> None:
     assert len(_trace_files(elsewhere)) == 1
 
 
-def test_approval_flag_is_accepted_but_unused_before_m2(tmp_path: Path) -> None:
-    result = _invoke(tmp_path, *RUN, "--approve", "auto")
+def test_interactive_approval_without_a_terminal_denies_the_fix(tmp_path: Path) -> None:
+    result = _invoke(tmp_path, *RUN)  # interactive is the default
 
     assert result.exit_code == 0, result.output
-    assert "approval is not used" in result.output
+    assert "no terminal to ask for approval" in result.output
+    assert "denied by human_cli" in result.output
+    assert "Applied at minute" not in result.output
+    assert "Outcome: escalated (denied)." in result.output
+
+
+@pytest.mark.parametrize(
+    ("answer", "applied", "outcome"),
+    [
+        ("y\n", True, "Outcome: resolved."),
+        ("n\n", False, "Outcome: escalated (denied)."),
+        ("\n", False, "Outcome: escalated (denied)."),  # the default is No
+        ("", False, "Outcome: escalated (denied)."),  # end of input is a denial
+    ],
+)
+def test_interactive_approval_asks_at_the_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, applied: bool, outcome: str
+) -> None:
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+
+    result = _invoke(tmp_path, *RUN, stdin=answer)
+
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert "Approval needed for fix attempt 1:" in out
+    assert f'rollback_deploy {{"deploy_id": "{CULPRIT}"}}' in out
+    assert "evidence: tc_" in out
+    assert "Apply this fix in the sandbox? [y/N]" in out
+    assert ("Applied at minute" in out) is applied
+    assert outcome in out
+    approver = read_trace(_trace_files(tmp_path / "traces")[0])[0].payload["approver"]
+    assert approver == "human_cli"
 
 
 def test_unknown_model_alias_is_a_usage_error(tmp_path: Path) -> None:
@@ -192,6 +242,10 @@ def test_golden_runs_every_case_and_exits_0_when_all_pass(tmp_path: Path) -> Non
     assert result.output.count("PASS ") == cases
     assert f"{cases}/{cases} passed" in result.output
     assert len(_trace_files(tmp_path / "traces")) == cases
+    # fixes are auto-approved in the sandbox and verified; outside causes escalate with no fix
+    outside = sum(case.category is FaultType.EXTERNAL_OUTAGE for case in load_golden_set().cases)
+    assert result.output.count("[resolved]") == cases - outside
+    assert result.output.count("[escalated (external_cause)]") == outside
 
 
 def test_golden_exits_1_and_says_why_when_a_case_fails(tmp_path: Path) -> None:

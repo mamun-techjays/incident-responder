@@ -59,6 +59,10 @@ _PHASES: Final = {
     "triage": "Triage",
     "investigate": "Investigate",
     "diagnose": "Diagnose",
+    "propose": "Propose fix",
+    "approve": "Approve",
+    "apply": "Apply",
+    "verify": "Verify",
     "finalize": "Finalize",
     "escalate": "Escalate",
 }
@@ -673,14 +677,15 @@ def _outcome_view(
     if outcome is None and escalation is None:
         return None
     if outcome is Outcome.RESOLVED:
-        headline = "Resolved"
+        headline = "Resolved: the fix was applied and verify saw the alert clear."
     elif escalation is None:
         headline = "Escalated"
     elif escalation.reason == "unverified":
         headline = (
-            "Escalated (unverified): the diagnosis is ready and the fix was not applied. "
-            "A human must review it and act."
+            "Escalated (unverified): the fix did not clear the alert. A human must take over."
         )
+    elif escalation.reason == "denied":
+        headline = "Escalated (denied): the fix was not approved, so nothing was changed."
     elif escalation.reason == "external_cause":
         headline = (
             "Escalated (external cause): the cause is outside our system. "

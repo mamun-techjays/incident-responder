@@ -70,3 +70,24 @@ def test_headroom_check_before_an_llm_call() -> None:
 
     assert raised.value.limit == "max_llm_calls"
     assert "2 of 2" in str(raised.value)
+
+
+def test_fix_attempts_up_to_the_limit_then_breach_without_counting_it() -> None:
+    tracker = BudgetTracker(BUDGET)
+    assert tracker.fix_attempts_left == 2
+    tracker.charge_fix_attempt()
+    tracker.charge_fix_attempt()
+    assert tracker.fix_attempts_left == 0
+
+    with pytest.raises(BudgetExceeded) as raised:
+        tracker.charge_fix_attempt()
+
+    assert raised.value.limit == "max_fix_attempts"
+    assert tracker.fix_attempts_left == 0
+
+
+def test_a_zero_fix_budget_allows_no_fix() -> None:
+    tracker = BudgetTracker(BUDGET.model_copy(update={"max_fix_attempts": 0}))
+
+    with pytest.raises(BudgetExceeded, match="max_fix_attempts"):
+        tracker.charge_fix_attempt()

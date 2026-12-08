@@ -23,6 +23,7 @@ from typing import Final, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from responder.config import AgentConfig, load_yaml
+from responder.harness.approval import AutoApproveSandbox
 from responder.incident import ModelInfo, run_incident
 from responder.llm.client import LLMClient
 from responder.sim.generator import generate
@@ -142,7 +143,15 @@ def run_golden_set(
     for case in golden.cases:
         world, scenario = generate(case.seed, case.fault, case.difficulty)
         llm, model = open_model()
-        run = run_incident(world, scenario, llm, model, agent_config, trace_dir=trace_dir)
+        run = run_incident(
+            world,
+            scenario,
+            llm,
+            model,
+            agent_config,
+            trace_dir=trace_dir,
+            approval=AutoApproveSandbox(),
+        )
         case_result = CaseResult(case, run.result, tuple(score(case, run.result)))
         results.append(case_result)
         if on_case is not None:

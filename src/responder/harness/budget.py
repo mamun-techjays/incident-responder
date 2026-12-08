@@ -2,7 +2,8 @@
 
 One `BudgetTracker` per run. A tool call is refused before it runs. An LLM call is checked for
 headroom before it is made and charged after, because its cost is only known then; a call that
-goes over a limit is still counted, then the run stops. `max_fix_attempts` arrives with fixes (M2).
+goes over a limit is still counted, then the run stops. A fix attempt is counted when a fix is
+applied; `fix_attempts_left` tells the graph whether a failed fix may be retried (T2.3).
 """
 
 from responder.config import BudgetConfig
@@ -19,6 +20,7 @@ class BudgetTracker:
         self._tokens_in = 0
         self._tokens_out = 0
         self._cost_usd = 0.0
+        self._fix_attempts = 0
 
     @property
     def usage(self) -> Usage:
@@ -33,6 +35,18 @@ class BudgetTracker:
     @property
     def llm_calls_left(self) -> int:
         return max(0, self.config.max_llm_calls - self._llm_calls)
+
+    @property
+    def fix_attempts_left(self) -> int:
+        return max(0, self.config.max_fix_attempts - self._fix_attempts)
+
+    def charge_fix_attempt(self) -> None:
+        """Count one applied fix, or raise without counting it if none are left."""
+        if self._fix_attempts >= self.config.max_fix_attempts:
+            raise BudgetExceeded(
+                "max_fix_attempts", self._fix_attempts, self.config.max_fix_attempts
+            )
+        self._fix_attempts += 1
 
     def charge_tool_call(self) -> None:
         """Count one tool call, or raise without counting it if none are left."""

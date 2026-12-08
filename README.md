@@ -271,15 +271,28 @@ graph TD;
 	triage(triage)
 	investigate(investigate)
 	diagnose(diagnose)
+	propose(propose)
+	approve(approve)
+	apply(apply)
+	verify(verify)
 	finalize(finalize)
 	escalate(escalate)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> triage;
+	apply -.-> escalate;
+	apply -.-> verify;
+	approve -.-> apply;
+	approve -.-> escalate;
 	diagnose -.-> escalate;
-	diagnose -.-> finalize;
+	diagnose -.-> propose;
 	investigate -.-> diagnose;
 	investigate -.-> escalate;
+	propose -.-> approve;
+	propose -.-> escalate;
 	triage --> investigate;
+	verify -.-> escalate;
+	verify -.-> finalize;
+	verify -.-> investigate;
 	escalate --> __end__;
 	finalize --> __end__;
 	investigate -.-> investigate;
@@ -289,10 +302,11 @@ graph TD;
 ```
 
 How to read it:
-- **Solid edges are fixed. Dotted edges are routing decisions**, made by two plain functions in `agent/graph.py`: `route_after_investigate` and `route_after_diagnose`.
+- **Solid edges are fixed. Dotted edges are routing decisions**, made by plain `route_after_*` functions in `agent/graph.py`.
 - **`investigate` loops on itself.** Each pass is one model call, and the read-only tools the model asks for run inside that node. The loop ends when the model asks for no more tools, or when only the model calls kept for the diagnosis are left.
-- **`escalate` takes any run that has to stop:** a spent budget (`budget`), citations still bad after one repair (`guardrail`), or no confident cause (`unknown_cause`).
-- **In M1 both ends report `ESCALATED`.** `finalize` hands a human the diagnosis and proposed fix, with reason `unverified`, because no fix is applied yet. M2 adds approve, apply and verify steps, and only verify can report `RESOLVED`.
+- **A fix goes `propose` → `approve` → `apply` → `verify`.** `approve` asks the approval gate (a person, or the simulator's auto-approver). `apply` gets a one-use token from the broker, and the executor applies the fix. `verify` waits five simulated minutes and re-reads the alert metric.
+- **Only `verify` leads to `finalize`, the only node that reports `RESOLVED`.** If the alert did not clear, `verify` sends the run back to `investigate` with a note saying what was applied and what the metric did, up to `max_fix_attempts` (2).
+- **`escalate` takes any run that has to stop:** a spent budget (`budget`), a denied fix (`denied`), a fix that did not clear the alert with no attempts left, or the same fix proposed again (`unverified`), a diagnosis that failed its checks twice (`guardrail`), no confident cause (`unknown_cause`), or a cause outside the system (`external_cause`).
 
 - **Agent** (`agent/`): a LangGraph state machine. The nodes are plain functions, so they can be tested without LangGraph.
   - The model investigates with `search_logs`, `get_metrics`, `read_config`, `list_deploys` and `get_deploy`. It then returns a `Diagnosis`: category, culprit, summary, evidence, confidence and a proposed fix.

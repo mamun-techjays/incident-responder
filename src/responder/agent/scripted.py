@@ -26,16 +26,22 @@ request is answered from what the conversation already holds:
      roll it back;
    - otherwise "unknown", with no fix.
 
+After a fix that did not clear the alert, the harness says so in a message naming the fix it
+applied. The model never proposes an applied fix again: for a leak it falls back to restarting the
+leaking service (a mitigation), and otherwise it answers "unknown" with no fix. It reads the
+current minute from the latest harness message that states it.
+
 It is built for the supported faults and makes no claim beyond them.
 """
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from pydantic import BaseModel, JsonValue, ValidationError
 
+from responder.agent.nodes.finalize import describe_action
 from responder.errors import LLMError
 from responder.harness.guardrails import unwrap_tool_result
 from responder.incident import ModelInfo
@@ -67,6 +73,7 @@ MAX_FOLLOWS: Final = 2  # services followed to beyond the alerting one
 
 _ALERT: Final = re.compile(r"<alert>\n(.*?)\n</alert>", re.DOTALL)
 _NOW: Final = re.compile(r"It is now minute (\d+)\.")
+_APPLIED: Final = re.compile(r"The harness applied (?P<fix>.+?) at minute \d+, waited")
 _UNAVAILABLE: Final = re.compile(r"\b(?P<name>[a-z][a-z0-9-]*) returned 503\b")
 _NAMES: Final = {service: re.compile(rf"\b{re.escape(service)}\b") for service in SERVICES}
 
@@ -97,6 +104,7 @@ class _Seen:
     now: int
     calls: tuple[_Call, ...]  # in the order they were made
     issued: int  # tool calls asked for so far, answered or not
+    applied: frozenset[str] = frozenset()  # fixes the harness applied that did not work
 
     @property
     def start(self) -> int:
@@ -232,10 +240,13 @@ def _named_service(lines: list[LogLine], skip: set[str]) -> str | None:
 
 
 def _read(request: LLMRequest) -> _Seen:
-    first_user = next((m.content for m in request.messages if m.role == "user"), "")
-    alert_match, now_match = _ALERT.search(first_user), _NOW.search(first_user)
-    if alert_match is None or now_match is None:
+    from_harness = [m.content for m in request.messages if m.role == "user"]
+    first_user = from_harness[0] if from_harness else ""
+    alert_match = _ALERT.search(first_user)
+    nows = [int(found) for text in from_harness for found in _NOW.findall(text)]
+    if alert_match is None or not nows:
         raise LLMError("scripted model: the conversation has no alert message")
+    applied = frozenset(found["fix"] for text in from_harness for found in _APPLIED.finditer(text))
     asked: dict[str, ToolCall] = {}
     calls: list[_Call] = []
     for message in request.messages:
@@ -250,9 +261,10 @@ def _read(request: LLMRequest) -> _Seen:
             calls.append(_Call(tool_call.name, tool_call.arguments or {}, ref, body))
     return _Seen(
         alert=Alert.model_validate_json(alert_match.group(1)),
-        now=int(now_match.group(1)),
+        now=nows[-1],
         calls=tuple(calls),
         issued=len(asked),
+        applied=applied,
     )
 
 
@@ -284,7 +296,8 @@ def _diagnose(seen: _Seen) -> Diagnosis:
     metrics = seen.result("get_metrics", MetricSeries)
     logs = seen.logs()
     lines = logs[1].lines if logs is not None else []
-    cause = _cause_seen(seen)
+    seen_cause = _cause_seen(seen)
+    cause = _untried(seen_cause, seen.applied)
     evidence = [*_deploy_evidence(detail), *_metric_evidence(alert, metrics)]
     cited = cause.line if cause is not None and cause.line is not None else None
     if cited is None and lines:
@@ -300,10 +313,16 @@ def _diagnose(seen: _Seen) -> Diagnosis:
     if not evidence:
         raise LLMError("scripted model: no tool result to cite")
     if cause is None:
+        summary = (
+            "The newest deploy does not explain the alert; the cause is not clear."
+            if seen_cause is None
+            else "The fix for the likely cause was applied and did not clear the alert, so the "
+            "cause is not clear."
+        )
         return Diagnosis(
             category=FaultType.UNKNOWN,
             culprit_service=alert.service,
-            summary="The newest deploy does not explain the alert; the cause is not clear.",
+            summary=summary,
             evidence=evidence,
             confidence=0.3,
             proposed_fix=None,
@@ -316,6 +335,22 @@ def _diagnose(seen: _Seen) -> Diagnosis:
         confidence=cause.confidence,
         proposed_fix=cause.fix,
     )
+
+
+def _untried(cause: _Cause | None, applied: frozenset[str]) -> _Cause | None:
+    """`cause` with a fix the harness has not applied yet, or None when there is none to try."""
+    if cause is None or cause.fix is None or describe_action(cause.fix) not in applied:
+        return cause
+    if cause.category in (FaultType.MEMORY_LEAK, FaultType.CONNECTION_LEAK):
+        restart = ProposedAction(
+            action=ActionName.RESTART_SERVICE,
+            params={"service": cause.service},
+            rationale=f"Restart {cause.service} to free what it leaked, as a mitigation.",
+        )
+        if describe_action(restart) not in applied:
+            summary = f"{cause.summary} The rollback did not clear the alert; restart instead."
+            return replace(cause, summary=summary, fix=restart, confidence=0.5)
+    return None
 
 
 def _cause(
