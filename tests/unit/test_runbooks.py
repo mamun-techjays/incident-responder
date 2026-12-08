@@ -278,8 +278,8 @@ def test_a_runbook_cannot_be_cited_as_evidence() -> None:
     problems = evidence_problems(diagnosis, [record])
 
     assert problems == [
-        "evidence 1: tc_1 is a runbook, which is guidance, not evidence; cite a tool result "
-        "that shows the system"
+        "evidence 1: tc_1 is a runbook, which is guidance, not evidence; cite a tool result that "
+        "shows the system"
     ]
 
 

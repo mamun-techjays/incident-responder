@@ -337,6 +337,34 @@ class RunbookText(_Frozen):
     body: str
 
 
+class IncidentRecord(_Frozen):
+    """A past incident in memory (SPEC §5.5, T2.6). Advisory history, never evidence.
+
+    Built by the harness from structured fields only: the simulator's alert title, enums, and a
+    culprit that is one of the system's services (None when it was outside the system or not
+    found). `summary` is written by the harness from those fields; no model text is stored.
+    """
+
+    id: str  # "inc_<n>"
+    created_at: str  # ISO 8601 date
+    alert_text: str
+    summary: str
+    fault_type: FaultType | None
+    culprit: str | None
+    fix_action: ActionName | None  # the fix verify saw clear the alert; None if none did
+    outcome: Outcome
+    tags: list[str]
+
+
+class IncidentMatch(_Frozen):
+    record: IncidentRecord
+    score: float  # TF-IDF cosine similarity to the query, 0-1
+
+
+class MemoryResult(_Frozen):
+    matches: list[IncidentMatch]
+
+
 class CommandResult(_Frozen):
     """What the sandbox interpreter returns (SPEC §5.2). A refused command has `allowed=False`."""
 
@@ -354,6 +382,7 @@ ToolOutput = (
     | CommandResult
     | RunbookList
     | RunbookText
+    | MemoryResult
 )
 """What a read-only tool returns when it succeeds (SPEC §4)."""
 

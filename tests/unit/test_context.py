@@ -20,13 +20,19 @@ from responder.harness.context import (
 from responder.harness.guardrails import result_body, unwrap_tool_result, wrap_tool_result
 from responder.llm.client import Message, make_tool_call
 from responder.types import (
+    ActionName,
     ConfigView,
     Deploy,
     DeployList,
+    FaultType,
+    IncidentMatch,
+    IncidentRecord,
     LogLine,
     LogResult,
+    MemoryResult,
     MetricPoint,
     MetricSeries,
+    Outcome,
     RunbookText,
     ToolOutput,
     ToolRecord,
@@ -412,3 +418,28 @@ def test_any_runbook_fits_any_budget(lines: int, max_tokens: int) -> None:
     book = RunbookText(name="config-regression", description="d" * 200, body=body[:4096])
 
     assert size(shape(_record(book, "load_runbook"), max_tokens)) <= budget_chars(max_tokens)
+
+
+def test_a_long_memory_result_keeps_its_best_matches() -> None:
+    record = IncidentRecord(
+        id="inc_1",
+        created_at="2026-10-01",
+        alert_text="api error_rate above 5%",
+        summary="bad_config_deploy in api; rollback_deploy cleared the alert (verified).",
+        fault_type=FaultType.BAD_CONFIG_DEPLOY,
+        culprit="api",
+        fix_action=ActionName.ROLLBACK_DEPLOY,
+        outcome=Outcome.RESOLVED,
+        tags=["api", "bad_config_deploy", "rollback_deploy", "resolved"],
+    )
+    found = MemoryResult(
+        matches=[IncidentMatch(record=record, score=0.9 - n / 10) for n in range(5)]
+    )
+
+    shaped = shape(_record(found, "search_memory"), 150)
+
+    assert isinstance(shaped, dict) and shaped["shaped"] == "matches"
+    kept = shaped["matches"]
+    assert isinstance(kept, list) and 0 < len(kept) < 5 and shaped["dropped"] == 5 - len(kept)
+    assert kept[0] == found.matches[0].model_dump(mode="json")
+    assert size(shaped) <= budget_chars(150)

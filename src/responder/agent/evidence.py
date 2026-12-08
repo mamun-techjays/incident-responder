@@ -28,6 +28,7 @@ from responder.types import (
     DeployList,
     Diagnosis,
     LogResult,
+    MemoryResult,
     MetricSeries,
     RunbookList,
     RunbookText,
@@ -75,8 +76,8 @@ def describe_ref(ref: str, record: ToolRecord) -> str | None:
         if not result.allowed or ref != record.args.get("command"):
             return None
         return f"{ref}: {result.stdout.splitlines()[0] if result.stdout else ''}"
-    if isinstance(result, RunbookList | RunbookText):
-        return None  # a runbook is guidance written by people, not evidence about the system
+    if isinstance(result, RunbookList | RunbookText | MemoryResult):
+        return None  # guidance or history, not evidence about this system now (`_not_evidence`)
     assert_never(result)
 
 
@@ -95,10 +96,10 @@ def evidence_problems(diagnosis: Diagnosis, records: Sequence[ToolRecord]) -> li
                 f"evidence {n}: tool call {record.id} failed ({record.result.code}), "
                 "so it cannot support a claim"
             )
-        elif isinstance(record.result, RunbookList | RunbookText):
+        elif (what := _not_evidence(record)) is not None:
             problems.append(
-                f"evidence {n}: {record.id} is a runbook, which is guidance, not evidence; cite "
-                "a tool result that shows the system"
+                f"evidence {n}: {record.id} is {what}, not evidence; cite a tool result that "
+                "shows the system"
             )
         elif not ref_in_record(item.ref, record):
             problems.append(
@@ -106,6 +107,15 @@ def evidence_problems(diagnosis: Diagnosis, records: Sequence[ToolRecord]) -> li
                 f"{record.id} ({record.tool})"
             )
     return problems
+
+
+def _not_evidence(record: ToolRecord) -> str | None:
+    """What a result is when it cannot support a claim: a runbook or a past incident."""
+    if isinstance(record.result, RunbookList | RunbookText):
+        return "a runbook, which is guidance"
+    if isinstance(record.result, MemoryResult):
+        return "a search of past incidents, which is history"
+    return None
 
 
 def metric_window(

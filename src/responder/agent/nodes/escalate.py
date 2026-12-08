@@ -1,7 +1,7 @@
 """escalate (SPEC B4): hand the incident to a human with what was tried and why the run stopped.
 
 Escalation is a valid, scored outcome, not a crash. Evidence is included only from a diagnosis
-that passed the evidence check.
+that passed the evidence check. The escalated incident is added to memory (T2.6).
 """
 
 import json
@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from typing import Final
 
 from responder.agent.deps import AgentDeps
+from responder.agent.history import remember_run
 from responder.agent.nodes.finalize import describe_action
 from responder.agent.state import AgentState, AgentUpdate, FixAttempt
 from responder.errors import AgentError
@@ -29,6 +30,7 @@ def escalate(state: AgentState, deps: AgentDeps) -> AgentUpdate:
     if state.stop is None:
         raise AgentError("escalate was reached without a reason to stop")
     report = escalation_report(state, state.stop.reason, state.stop.detail)
+    remember_run(state, deps.memory, Outcome.ESCALATED, reason=state.stop.reason)
     return {"escalation": report, "outcome": Outcome.ESCALATED, "usage": deps.budget.usage}
 
 

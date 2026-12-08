@@ -241,6 +241,8 @@ def _attribute_users(attr: str, under: Path) -> set[str]:
         ("verifier", {"agent/nodes/verify.py"}),
         ("gate", {"agent/nodes/approve.py"}),
         ("pending", {"agent/nodes/approve.py", "agent/nodes/apply.py"}),
+        # memory: read at triage, written only when a run ends (T2.6)
+        ("memory", {"agent/nodes/triage.py", "agent/nodes/finalize.py", "agent/nodes/escalate.py"}),
     ],
 )
 def test_each_harness_part_is_used_by_one_agent_node(attr: str, only: set[str]) -> None:

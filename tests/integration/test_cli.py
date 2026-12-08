@@ -13,10 +13,11 @@ from responder import cli, settings
 from responder.cli import app, printable
 from responder.config import BudgetConfig, load_agent_config
 from responder.evals.golden import load_golden_set
+from responder.harness.memory import HISTORY_SIZE, IncidentMemory
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import read_trace
 from responder.sim.generator import SUPPORTED_FAULTS, generate
-from responder.types import FaultName, FaultType
+from responder.types import FaultName, FaultType, Outcome
 
 pytestmark = pytest.mark.integration
 
@@ -312,3 +313,28 @@ def test_raw_loop_stops_at_max_steps(tmp_path: Path) -> None:
     assert "Step 2" not in result.output
     assert "Stopped: max_steps" in result.output
     assert "Diagnosis:" not in result.output
+
+
+# --- incident memory (T2.6) ---------------------------------------------------------------------
+
+
+def test_run_with_a_memory_db_remembers_across_runs(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    disk = ["run", "--seed", "7", "--fault", "disk_full", "--approve", "auto", "--memory-db"]
+
+    first = _invoke(tmp_path, *disk, str(db))
+    second = _invoke(tmp_path, *disk, str(db))
+
+    assert first.exit_code == 0 and second.exit_code == 0, second.output
+    records = IncidentMemory(db).records()
+    assert len(records) == HISTORY_SIZE + 2
+    assert all(r.outcome is Outcome.RESOLVED for r in records[-2:])
+
+
+def test_run_with_a_memory_db_that_cannot_be_opened_is_a_usage_error(tmp_path: Path) -> None:
+    result = _invoke(
+        tmp_path, *RUN, "--approve", "auto", "--memory-db", str(tmp_path / "no" / "m.db")
+    )
+
+    assert result.exit_code == 2
+    assert "cannot open incident memory" in result.output

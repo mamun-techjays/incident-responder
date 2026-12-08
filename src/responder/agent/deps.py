@@ -14,6 +14,7 @@ from responder.harness.approval import ApprovalGate, ApprovalPolicy, DenyAll, Pe
 from responder.harness.broker import Broker
 from responder.harness.budget import BudgetTracker
 from responder.harness.executor import Executor
+from responder.harness.memory import IncidentMemory
 from responder.harness.skills import RunbookLibrary
 from responder.harness.verify import Verifier
 from responder.llm.client import LLMClient
@@ -38,6 +39,7 @@ class AgentDeps:
     tracer: Tracer
     context: ContextConfig
     runbooks: RunbookLibrary
+    memory: IncidentMemory
     gate: ApprovalGate
     pending: PendingApproval
     broker: Broker
@@ -56,16 +58,19 @@ def make_deps(
     verify: VerifyConfig = DEFAULT_VERIFY,
     context: ContextConfig = DEFAULT_CONTEXT,
     runbooks: RunbookLibrary | None = None,
+    memory: IncidentMemory | None = None,
 ) -> AgentDeps:
     """Fresh per-run dependencies; the read-only tools unless another registry is given.
 
     `llm` is used as given: to trace model calls, pass it wrapped in `TracingLLM` with the same
     tracer (as `run_incident` does). Without an `approval` policy every fix is denied. Runbooks
-    come from `runbooks/` unless another library is given.
+    come from `runbooks/` unless another library is given, and memory is a fresh store holding
+    the seeded history unless another is given.
     """
     view = WorldView(world)
     library = runbooks if runbooks is not None else RunbookLibrary()
-    tools = registry or read_only_registry(library)
+    store = memory if memory is not None else IncidentMemory.seeded()
+    tools = registry or read_only_registry(library, store)
     gate = ApprovalGate(approval or DenyAll())
     broker = Broker(gate, clock=lambda: view.now)
     return AgentDeps(
@@ -77,6 +82,7 @@ def make_deps(
         tracer=tracer or Tracer("untraced", (), sim_clock=lambda: view.now),
         context=context,
         runbooks=library,
+        memory=store,
         gate=gate,
         pending=PendingApproval(),
         broker=broker,

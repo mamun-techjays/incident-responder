@@ -39,6 +39,7 @@ from responder.config import DEFAULT_ENV_PATH, load_agent_config, load_env_file
 from responder.errors import ConfigError, LLMError, SimError
 from responder.evals.golden import DEFAULT_GOLDEN_PATH, CaseResult, load_golden_set, run_golden_set
 from responder.harness.approval import ApprovalPolicy, AutoApproveSandbox, InteractiveApproval
+from responder.harness.memory import IncidentMemory
 from responder.incident import IncidentRun, ModelInfo, run_incident
 from responder.llm.client import LLMClient
 from responder.settings import offline, open_model, trace_dir
@@ -159,6 +160,14 @@ def run(
             "auto: approve fixes in the simulator sandbox without asking."
         ),
     ] = Approve.INTERACTIVE,
+    memory_db: Annotated[
+        Path | None,
+        typer.Option(
+            "--memory-db",
+            help="Keep incident memory in this SQLite file, so later runs see this one "
+            "(seeded with the synthetic history when new). Default: a fresh in-memory store.",
+        ),
+    ] = None,
 ) -> None:
     """Run the agent on one generated incident: diagnose, approve, apply and verify a fix."""
     if approve is Approve.INTERACTIVE and not _stdin_is_tty():
@@ -170,6 +179,7 @@ def run(
         agent_config = load_agent_config()
         llm, info = _model(model)
         world, scenario = _generate(seed, fault, difficulty)
+        memory = IncidentMemory.seeded(memory_db) if memory_db is not None else None
         incident = run_incident(
             world,
             scenario,
@@ -178,6 +188,7 @@ def run(
             agent_config,
             trace_dir=trace_dir(),
             approval=_approval(approve),
+            memory=memory,
         )
     except (ConfigError, SimError, LLMError) as exc:
         _fail(exc)

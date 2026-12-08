@@ -1,4 +1,4 @@
-"""Prompts v5 (SPEC §6): required content, and no hint of any scenario's answer."""
+"""Prompts v6 (SPEC §6): required content, and no hint of any scenario's answer."""
 
 import re
 from collections.abc import Callable
@@ -38,7 +38,7 @@ ALL_PROMPTS = [
 
 
 def test_version_is_set() -> None:
-    assert PROMPT_VERSION == "v5"
+    assert PROMPT_VERSION == "v6"
 
 
 @pytest.mark.parametrize(
@@ -58,6 +58,7 @@ def test_version_is_set() -> None:
         "Do not propose the same fix again",  # v4: a fix that did not verify is not retried
         "fix the resource itself",  # v4: a resource that runs out needs no deploy to blame
         "A runbook is guidance, not evidence",  # v5: runbooks are listed at triage
+        "History is not evidence",  # v6: similar past incidents are listed at triage
     ],
 )
 def test_system_prompt_covers_the_spec(required: str) -> None:

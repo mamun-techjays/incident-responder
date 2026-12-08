@@ -15,11 +15,12 @@ from responder.agent.scripted import SCRIPTED_MODEL, scripted_llm
 from responder.config import AgentConfig, BudgetConfig, load_agent_config
 from responder.errors import LLMError
 from responder.harness.approval import ApprovalPolicy, AutoApproveSandbox
+from responder.harness.memory import HISTORY_SIZE, IncidentMemory
 from responder.incident import IncidentRun, ModelInfo, new_run_id, run_incident
 from responder.llm.fake import FakeLLM
 from responder.observability.trace import MemorySink, TraceEvent, is_valid_run_id, read_trace
 from responder.sim.generator import SUPPORTED_FAULTS, generate
-from responder.types import FaultName, FaultType, LogResult, Outcome, RunResult
+from responder.types import ActionName, FaultName, FaultType, LogResult, Outcome, RunResult
 
 pytestmark = pytest.mark.integration
 
@@ -273,3 +274,55 @@ def _assert_nodes_pair_up(events: list[TraceEvent]) -> None:
 def _int(value: object) -> int:
     assert isinstance(value, int)
     return value
+
+
+# --- incident memory (T2.6) ---------------------------------------------------------------------
+
+
+def test_a_resolved_run_adds_itself_to_the_memory_it_was_given(tmp_path: Path) -> None:
+    memory = IncidentMemory.seeded(today=lambda: "2026-12-09")
+    world, scenario = generate(7, FaultName.DISK_FULL, "medium")
+    sink = MemorySink()
+
+    incident = run_incident(
+        world,
+        scenario,
+        scripted_llm(),
+        SCRIPTED_MODEL,
+        AGENT,
+        trace_dir=tmp_path,
+        sinks=[sink],
+        run_id=RUN_ID,
+        approval=AutoApproveSandbox(),
+        memory=memory,
+    )
+
+    assert incident.result.outcome is Outcome.RESOLVED
+    newest = memory.records()[-1]
+    assert memory.count() == HISTORY_SIZE + 1 and newest.created_at == "2026-12-09"
+    assert newest.alert_text == scenario.alert.title
+    assert (newest.fault_type, newest.culprit) == (FaultType.DISK_FULL, "db")
+    assert newest.fix_action is ActionName.FREE_DISK and newest.outcome is Outcome.RESOLVED
+    start = next(e for e in sink.events if e.type == "run_start")
+    assert start.payload["memory"] == {"records": HISTORY_SIZE, "persistent": False}
+    assert "search_memory" in start.payload["tools"]  # type: ignore[operator]
+
+
+def test_a_denied_run_is_remembered_as_escalated(tmp_path: Path) -> None:
+    memory = IncidentMemory.seeded()
+    world, scenario = generate(7, FaultName.DISK_FULL, "medium")
+
+    run_incident(
+        world,
+        scenario,
+        scripted_llm(),
+        SCRIPTED_MODEL,
+        AGENT,
+        trace_dir=tmp_path,
+        run_id=RUN_ID,
+        memory=memory,  # no approval policy: every fix is denied
+    )
+
+    newest = memory.records()[-1]
+    assert newest.outcome is Outcome.ESCALATED and newest.fix_action is None
+    assert "denied" in newest.tags

@@ -32,6 +32,7 @@ from responder.types import (
     DeployList,
     LogLine,
     LogResult,
+    MemoryResult,
     MetricPoint,
     MetricSeries,
     RunbookText,
@@ -87,6 +88,8 @@ def shape(record: ToolRecord, max_tokens: int) -> JsonValue:
         return _fit_or_note(_trimmed_config(result, limit), limit, "config")
     if isinstance(result, RunbookText):
         return _fit_or_note(_trimmed_runbook(result, limit), limit, "runbook")
+    if isinstance(result, MemoryResult):
+        return _fit_or_note(_trimmed(whole, "matches", limit), limit, "memory")
     return _too_large(record.tool)
 
 

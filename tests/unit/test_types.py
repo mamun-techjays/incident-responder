@@ -44,6 +44,18 @@ def _change() -> t.ConfigChange:
     return t.ConfigChange(key="db.pool.max_connections", old=100, new=5)
 
 
+INCIDENT = t.IncidentRecord(
+    id="inc_5",
+    created_at="2026-10-05",
+    alert_text="db disk_pct above 95%",
+    summary="disk_full in db; free_disk cleared the alert (verified).",
+    fault_type=t.FaultType.DISK_FULL,
+    culprit="db",
+    fix_action=t.ActionName.FREE_DISK,
+    outcome=t.Outcome.RESOLVED,
+    tags=["db", "disk_full", "free_disk", "resolved"],
+)
+
 SAMPLES: dict[type[BaseModel], BaseModel] = {
     t.Alert: t.Alert(
         id="a-1",
@@ -137,6 +149,9 @@ SAMPLES: dict[type[BaseModel], BaseModel] = {
         runbooks=[t.RunbookInfo(name="slow-database", description="query latency high")]
     ),
     t.RunbookText: t.RunbookText(name="slow-database", description="latency", body="# Checklist"),
+    t.IncidentRecord: INCIDENT,
+    t.IncidentMatch: t.IncidentMatch(record=INCIDENT, score=0.72),
+    t.MemoryResult: t.MemoryResult(matches=[t.IncidentMatch(record=INCIDENT, score=0.72)]),
     t.ToolSpec: t.ToolSpec(
         name="read_config",
         description="Show a service's config.",

@@ -24,6 +24,7 @@ READ_TOOLS = [
     "run_readonly_command",
     "list_runbooks",
     "load_runbook",
+    "search_memory",
 ]
 
 
@@ -79,6 +80,7 @@ def test_required_args_match_the_spec_table() -> None:
         "run_readonly_command": ["command"],
         "list_runbooks": [],
         "load_runbook": ["name"],
+        "search_memory": ["query"],
     }
 
 

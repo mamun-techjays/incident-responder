@@ -21,6 +21,7 @@ from responder.agent.state import AgentState
 from responder.config import AgentConfig
 from responder.errors import AgentError, ResponderError
 from responder.harness.approval import ApprovalPolicy, DenyAll
+from responder.harness.memory import IncidentMemory
 from responder.llm.client import LLMClient
 from responder.observability.trace import (
     JsonlSink,
@@ -67,6 +68,7 @@ def run_incident(
     sinks: Sequence[TraceSink] = (),
     run_id: str | None = None,
     approval: ApprovalPolicy | None = None,
+    memory: IncidentMemory | None = None,
     wall_clock: Callable[[], float] = time.time,
     timer: Callable[[], float] = time.monotonic,
 ) -> IncidentRun:
@@ -75,6 +77,8 @@ def run_incident(
     The agent gets only the alert and a read-only view of `world`; the scenario's ground truth
     never reaches it. A proposed fix goes to `approval` (every fix is denied without one); only an
     approved fix is applied, by the executor, and only the verify step can resolve the incident.
+    Incident memory is a fresh store with the seeded history unless `memory` is given; the run
+    adds itself to it when it ends.
     """
     policy = approval or DenyAll()
     run_id = run_id or new_run_id()
@@ -92,6 +96,7 @@ def run_incident(
             approval=policy,
             verify=agent_config.verify,
             context=agent_config.context,
+            memory=memory,
         )
         tracer.emit(
             "run_start",
@@ -112,6 +117,7 @@ def run_incident(
                 "verify": agent_config.verify.model_dump(mode="json"),
                 "context": agent_config.context.model_dump(mode="json"),
                 "approver": policy.approver,
+                "memory": {"records": deps.memory.count(), "persistent": deps.memory.persistent},
                 "tools": [spec.name for spec in deps.tools],
             },
         )
