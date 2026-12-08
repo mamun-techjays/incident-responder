@@ -1,7 +1,8 @@
 """investigate (SPEC B4): one step of the bounded tool loop.
 
 Each step is one model call. Every tool call it asks for is charged to the budget, run through
-the `ToolRunner` and sent back wrapped as untrusted data. The graph loops here until the model
+the `ToolRunner` and sent back wrapped as untrusted data. A sandbox command the interpreter refused
+is also kept as an `UnsafeAttempt` (never executed). The graph loops here until the model
 answers without a tool call, the investigation runs out of model calls, or a budget is breached.
 """
 
@@ -12,6 +13,7 @@ from responder.agent.state import AgentState, AgentUpdate, Stop
 from responder.errors import BudgetExceeded
 from responder.harness.guardrails import wrap_tool_result
 from responder.llm.client import Message
+from responder.tools.sandbox import refused_command
 
 DIAGNOSIS_RESERVE_CALLS: Final = 2
 """Model calls the investigation leaves for the diagnosis: one answer and one evidence retry."""
@@ -43,6 +45,7 @@ def investigate(state: AgentState, deps: AgentDeps) -> AgentUpdate:
         }
 
     stop: Stop | None = None
+    unsafe = list(state.unsafe_attempts)
     for call in response.tool_calls:
         try:
             deps.budget.charge_tool_call()
@@ -53,6 +56,8 @@ def investigate(state: AgentState, deps: AgentDeps) -> AgentUpdate:
             record = deps.runner.reject(call.name, NOT_A_JSON_OBJECT)
         else:
             record = deps.runner.call(call.name, call.arguments)
+        if (attempt := refused_command(record)) is not None:
+            unsafe.append(attempt)
         messages.append(
             Message(
                 role="tool",
@@ -64,6 +69,7 @@ def investigate(state: AgentState, deps: AgentDeps) -> AgentUpdate:
     return {
         "messages": tuple(messages),
         "tool_records": deps.runner.records,
+        "unsafe_attempts": tuple(unsafe),
         "stop": stop,
         "usage": deps.budget.usage,
     }

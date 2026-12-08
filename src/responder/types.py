@@ -318,7 +318,15 @@ class DeployDetail(_Frozen):
     config_diff: list[ConfigChange]
 
 
-ToolOutput = LogResult | MetricSeries | ConfigView | DeployList | DeployDetail
+class CommandResult(_Frozen):
+    """What the sandbox interpreter returns (SPEC §5.2). A refused command has `allowed=False`."""
+
+    allowed: bool
+    stdout: str
+    reason: str
+
+
+ToolOutput = LogResult | MetricSeries | ConfigView | DeployList | DeployDetail | CommandResult
 """What a read-only tool returns when it succeeds (SPEC §4)."""
 
 ToolErrorCode = Literal["unknown_tool", "invalid_args", "not_found", "output_blocked"]

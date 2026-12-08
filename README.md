@@ -239,6 +239,14 @@ Show one deploy and the config keys it changed, with old and new values.
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
 | `deploy_id` | string, up to 64 chars | yes | Deploy id as shown by list_deploys. |
+
+#### `run_readonly_command`
+
+Run one read-only diagnostic command in the sandbox. This is not a shell: only these commands exist: uptime, df SERVICE, free SERVICE, ps SERVICE, cert-info SERVICE, config-show SERVICE. config-show redacts secrets. Anything else is refused and recorded as an unsafe attempt.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `command` | string, up to 20000 chars | yes | One read-only command, for example 'df db' or 'cert-info queue'. |
 <!-- tools:end -->
 
 **Does the model pick the right tools?** Across all 26 real Gemini runs (201 tool calls, counted from the traces behind [`RUNS.md`](reports/week1/RUNS.md)):

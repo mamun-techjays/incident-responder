@@ -12,7 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from responder.errors import SimError, ToolError
 from responder.sim.metrics import MetricName, ServiceName
 from responder.sim.view import WorldView
+from responder.tools.redaction import REDACTED, redacted_config
 from responder.tools.registry import ToolRegistry, define_tool
+from responder.tools.sandbox import sandbox_tool
 from responder.types import (
     ConfigView,
     DeployDetail,
@@ -22,7 +24,6 @@ from responder.types import (
     MetricSeries,
 )
 
-REDACTED: Final = "***redacted***"
 MAX_LOG_WINDOW_MIN: Final = 120
 MAX_LOG_LIMIT: Final = 200
 MAX_QUERY_CHARS: Final = 200
@@ -125,14 +126,7 @@ def get_metrics(world: WorldView, args: GetMetricsArgs) -> MetricSeries:
 
 
 def read_config(world: WorldView, args: ReadConfigArgs) -> ConfigView:
-    secret_keys = sorted(world.secret_keys(args.service))
-    values = world.config_at(args.service, world.now)  # never includes secret values
-    values.update(dict.fromkeys(secret_keys, REDACTED))
-    return ConfigView(
-        values=dict(sorted(values.items())),
-        redacted_keys=secret_keys,
-        last_changed_by=world.config_changed_by(args.service),
-    )
+    return redacted_config(world, args.service)
 
 
 def list_deploys(world: WorldView, args: ListDeploysArgs) -> DeployList:
@@ -150,7 +144,7 @@ def get_deploy(world: WorldView, args: GetDeployArgs) -> DeployDetail:
 
 
 def read_only_registry() -> ToolRegistry:
-    """The tools the agent may call while investigating (M1)."""
+    """The tools the agent may call while investigating: the five reads and the sandbox."""
     return ToolRegistry(
         [
             define_tool(
@@ -192,5 +186,6 @@ def read_only_registry() -> ToolRegistry:
                 GetDeployArgs,
                 get_deploy,
             ),
+            sandbox_tool(),
         ]
     )

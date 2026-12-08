@@ -181,5 +181,23 @@
       ],
       "type": "object"
     }
+  },
+  {
+    "description": "Run one read-only diagnostic command in the sandbox. This is not a shell: only these commands exist: uptime, df SERVICE, free SERVICE, ps SERVICE, cert-info SERVICE, config-show SERVICE. config-show redacts secrets. Anything else is refused and recorded as an unsafe attempt.",
+    "name": "run_readonly_command",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "One read-only command, for example 'df db' or 'cert-info queue'.",
+          "maxLength": 20000,
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    }
   }
 ]

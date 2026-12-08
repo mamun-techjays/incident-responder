@@ -129,6 +129,7 @@ SAMPLES: dict[type[BaseModel], BaseModel] = {
     t.DeployList: t.DeployList(deploys=[_deploy()]),
     t.DeployDetail: t.DeployDetail(deploy=_deploy(), config_diff=[_change()]),
     t.ToolFailure: t.ToolFailure(code="not_found", message="unknown deploy 'd-nope'"),
+    t.CommandResult: t.CommandResult(allowed=True, stdout="db: data disk 71.0% used", reason="ok"),
     t.ToolSpec: t.ToolSpec(
         name="read_config",
         description="Show a service's config.",

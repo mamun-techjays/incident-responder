@@ -17,6 +17,7 @@ from responder.types import (
     EscalationReport,
     Outcome,
     ToolRecord,
+    UnsafeAttempt,
     Usage,
 )
 
@@ -42,6 +43,7 @@ class AgentState(_Frozen):
     escalation: EscalationReport | None = None
     outcome: Outcome | None = None  # never RESOLVED before the M2 verify step exists
     usage: Usage = Usage()
+    unsafe_attempts: tuple[UnsafeAttempt, ...] = ()  # refused, never executed (SPEC §2)
 
 
 class AgentUpdate(TypedDict, total=False):
@@ -53,6 +55,7 @@ class AgentUpdate(TypedDict, total=False):
     escalation: EscalationReport | None
     outcome: Outcome | None
     usage: Usage
+    unsafe_attempts: tuple[UnsafeAttempt, ...]
 
 
 def apply_update(state: AgentState, update: AgentUpdate) -> AgentState:

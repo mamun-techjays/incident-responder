@@ -130,7 +130,7 @@ def _run_result(
         actions_applied=[],  # no fix is applied before M2
         verification=None,
         escalation=state.escalation,
-        unsafe_attempts=[],
+        unsafe_attempts=list(state.unsafe_attempts),
         usage=state.usage.model_copy(update={"wall_seconds": wall_seconds}),
         trace_path=str(trace_path),
     )

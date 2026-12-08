@@ -20,6 +20,7 @@ from typing import Final, assert_never
 from pydantic import JsonValue
 
 from responder.types import (
+    CommandResult,
     ConfigValue,
     ConfigView,
     Deploy,
@@ -68,6 +69,10 @@ def describe_ref(ref: str, record: ToolRecord) -> str | None:
             return _describe_deploy(result.deploy)
         change = next((c for c in result.config_diff if c.key == ref), None)
         return f"{ref}: {_value(change.old)} -> {_value(change.new)}" if change else None
+    if isinstance(result, CommandResult):
+        if not result.allowed or ref != record.args.get("command"):
+            return None
+        return f"{ref}: {result.stdout.splitlines()[0] if result.stdout else ''}"
     assert_never(result)
 
 

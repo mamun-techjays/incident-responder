@@ -15,7 +15,14 @@ from responder.tools.registry import ToolRegistry, ToolRunner, define_tool
 from responder.types import ActionName, FaultType, LogLine, LogResult, ToolFailure, ToolSpec
 
 SNAPSHOT = Path(__file__).parent / "snapshots" / "tool_specs.json"
-READ_TOOLS = ["search_logs", "get_metrics", "read_config", "list_deploys", "get_deploy"]
+READ_TOOLS = [
+    "search_logs",
+    "get_metrics",
+    "read_config",
+    "list_deploys",
+    "get_deploy",
+    "run_readonly_command",
+]
 
 
 def _walk(node: JsonValue) -> Iterator[tuple[str, JsonValue]]:
@@ -67,6 +74,7 @@ def test_required_args_match_the_spec_table() -> None:
         "read_config": ["service"],
         "list_deploys": [],
         "get_deploy": ["deploy_id"],
+        "run_readonly_command": ["command"],
     }
 
 
