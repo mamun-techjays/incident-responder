@@ -14,6 +14,7 @@ from responder.agent.graph import (
     route_after_diagnose,
     route_after_investigate,
     route_after_propose,
+    route_after_triage,
     route_after_verify,
 )
 from responder.agent.nodes.diagnose import diagnose
@@ -337,6 +338,8 @@ def test_routing() -> None:
     stopped = state.model_copy(update={"stop": Stop(reason="budget", detail="x")})
     done = state.model_copy(update={"investigation_done": True})
 
+    assert route_after_triage(state) == "investigate"
+    assert route_after_triage(stopped) == "escalate"  # a secret found while triaging (T2.8)
     assert route_after_investigate(state) == "investigate"
     assert route_after_investigate(done) == "diagnose"
     assert route_after_investigate(stopped) == "escalate"

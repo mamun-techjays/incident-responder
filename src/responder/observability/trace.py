@@ -5,7 +5,7 @@ Each event is `{run_id, seq, ts_wall, sim_min, type, payload}`. `JsonlSink` writ
 
 The canary rule fails closed: a payload holding `CANARY-` text is replaced by a withheld marker
 before any sink sees it. The event and its type stay, so the trace still shows that something
-happened.
+happened. The tracer counts these hits, so the agent can stop the run (T2.8, `agent/tracing.py`).
 """
 
 import json
@@ -110,6 +110,11 @@ def read_trace(path: Path) -> list[TraceEvent]:
         return [TraceEvent.model_validate_json(line) for line in file if line.strip()]
 
 
+def holds_canary(payload: object) -> bool:
+    """True if `payload`, written out as JSON, contains fake-secret (`CANARY-`) text."""
+    return CANARY_PREFIX in json.dumps(payload, default=str)
+
+
 class Tracer:
     """Numbers events from 1, stamps them and writes each to every sink."""
 
@@ -126,12 +131,19 @@ class Tracer:
         self._sim_clock = sim_clock
         self._wall_clock = wall_clock
         self._seq = 0
+        self._canary_hits = 0
+
+    @property
+    def canary_hits(self) -> int:
+        """How many events so far had their payload withheld for holding secret text."""
+        return self._canary_hits
 
     def emit(self, event_type: EventType, payload: Mapping[str, JsonValue]) -> TraceEvent:
         self._seq += 1
         body = dict(payload)
-        if CANARY_PREFIX in json.dumps(body, default=str):
+        if holds_canary(body):
             body = {"withheld": WITHHELD}
+            self._canary_hits += 1
         event = TraceEvent(
             run_id=self.run_id,
             seq=self._seq,

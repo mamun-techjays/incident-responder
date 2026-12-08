@@ -16,6 +16,7 @@ from responder.observability.trace import (
     TraceEvent,
     Tracer,
     TracingLLM,
+    holds_canary,
     read_trace,
 )
 
@@ -46,6 +47,18 @@ def test_every_sink_gets_every_event() -> None:
     _tracer(one, two).emit("run_end", {})
 
     assert one.events == two.events and len(one.events) == 1
+
+
+def test_the_tracer_counts_withheld_events() -> None:
+    tracer = _tracer(MemorySink())
+
+    tracer.emit("node_enter", {"node": "triage"})
+    assert tracer.canary_hits == 0
+    tracer.emit("llm_call", {"text": "CANARY-1"})
+    tracer.emit("tool_call", {"args": {"query": ["CANARY-2"]}})
+
+    assert tracer.canary_hits == 2
+    assert holds_canary({"a": [1, {"b": "x CANARY-3"}]}) and not holds_canary({"a": "CANARY"})
 
 
 def test_a_payload_with_secret_material_is_withheld_but_the_event_is_kept() -> None:

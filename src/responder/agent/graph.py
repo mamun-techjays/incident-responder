@@ -42,6 +42,10 @@ _STEPS_BESIDES_ROUNDS: Final = 4
 """triage, finalize or escalate, plus slack, so the budget always stops a run first."""
 
 
+def route_after_triage(state: AgentState) -> Literal["investigate", "escalate"]:
+    return "escalate" if state.stop is not None else "investigate"
+
+
 def route_after_investigate(state: AgentState) -> Literal["investigate", "diagnose", "escalate"]:
     if state.stop is not None:
         return "escalate"
@@ -104,7 +108,7 @@ def _wire(nodes: Mapping[str, BoundNode]) -> AgentGraph:
     for name, node in nodes.items():
         graph.add_node(name, node)
     graph.add_edge(START, "triage")
-    graph.add_edge("triage", "investigate")
+    graph.add_conditional_edges("triage", route_after_triage, ["investigate", "escalate"])
     graph.add_conditional_edges(
         "investigate", route_after_investigate, ["investigate", "diagnose", "escalate"]
     )

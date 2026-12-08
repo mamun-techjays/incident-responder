@@ -9,7 +9,8 @@ README = Path(__file__).resolve().parents[2] / "README.md"
 MERMAID_BLOCK = re.compile(r"```mermaid\n(.*?)```", re.S)
 ROUTES = (
     "__start__ --> triage;",
-    "triage --> investigate;",
+    "triage -.-> investigate;",
+    "triage -.-> escalate;",  # a secret found while triaging stops the run (T2.8)
     "investigate -.-> investigate;",
     "investigate -.-> diagnose;",
     "investigate -.-> escalate;",
@@ -42,7 +43,15 @@ def test_diagram_marks_routing_decisions_as_conditional() -> None:
     conditional = [edge for edge in _edges(mermaid_diagram()) if "-.->" in edge]
 
     sources = {edge.split()[0] for edge in conditional}
-    assert sources == {"investigate", "diagnose", "propose", "approve", "apply", "verify"}
+    assert sources == {
+        "triage",
+        "investigate",
+        "diagnose",
+        "propose",
+        "approve",
+        "apply",
+        "verify",
+    }
 
 
 def test_only_verify_leads_to_finalize() -> None:

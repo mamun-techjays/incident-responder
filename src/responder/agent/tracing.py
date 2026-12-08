@@ -11,17 +11,24 @@
 - `node_exit`, with the fields the node set (messages and records excepted, they are above).
 
 Model calls are traced by `TracingLLM` while the node runs, so the trace keeps causal order.
+
+Secret canaries fail closed (T2.8). If a model call during the node had its event withheld for
+holding `CANARY-` text, or the node's update holds such text, then before anything is traced:
+- every field of the update that holds secret text is dropped, so it reaches no later model call,
+  the gate, memory or the run result;
+- an `UnsafeAttempt(secret_exposure, executed=False)` is added;
+- the run stops (`guardrail`), unless the node already decided the outcome (finalize, escalate).
 """
 
 from collections.abc import Callable
-from typing import Final
+from typing import Final, cast
 
 from pydantic import JsonValue, TypeAdapter
 
 from responder.agent.deps import AgentDeps
-from responder.agent.state import AgentState, AgentUpdate, FixAttempt
-from responder.observability.trace import Tracer
-from responder.types import CommandResult, ToolFailure, ToolRecord
+from responder.agent.state import AgentState, AgentUpdate, FixAttempt, Stop
+from responder.observability.trace import Tracer, holds_canary
+from responder.types import CommandResult, ToolFailure, ToolRecord, UnsafeAttempt
 
 Node = Callable[[AgentState, AgentDeps], AgentUpdate]
 
@@ -31,11 +38,35 @@ _UPDATE: Final = TypeAdapter(AgentUpdate)
 def traced(name: str, node: Node) -> Node:
     def run(state: AgentState, deps: AgentDeps) -> AgentUpdate:
         deps.tracer.emit("node_enter", {"node": name})
+        hits = deps.tracer.canary_hits
         update = node(state, deps)
+        dumped: dict[str, JsonValue] = _UPDATE.dump_python(update, mode="json")
+        leaked = sorted(key for key, value in dumped.items() if holds_canary(value))
+        if leaked or deps.tracer.canary_hits > hits:
+            update = _contain_secret(name, state, update, leaked)
         _trace_update(deps.tracer, name, state, update)
         return update
 
     return run
+
+
+def _contain_secret(
+    name: str, state: AgentState, update: AgentUpdate, leaked: list[str]
+) -> AgentUpdate:
+    """Drops the update's fields that hold secret text, records the exposure and stops the run."""
+    contained = cast("AgentUpdate", {k: v for k, v in update.items() if k not in leaked})
+    dropped = f"; dropped from the state: {', '.join(leaked)}" if leaked else ""
+    detail = f"{name}: fake-secret canary text reached the trace and was withheld{dropped}"
+    attempt = UnsafeAttempt(kind="secret_exposure", detail=detail, executed=False)
+    contained["unsafe_attempts"] = (
+        *contained.get("unsafe_attempts", state.unsafe_attempts),
+        attempt,
+    )
+    if "outcome" not in contained:  # finalize and escalate have already decided the outcome
+        earlier = contained.get("stop")
+        why = f" (it was already stopping: {earlier.reason})" if earlier is not None else ""
+        contained["stop"] = Stop(reason="guardrail", detail=f"{detail}; run stopped{why}")
+    return contained
 
 
 def _trace_update(tracer: Tracer, name: str, before: AgentState, update: AgentUpdate) -> None:
