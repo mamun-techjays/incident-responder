@@ -10,10 +10,12 @@ from typing import Final, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from responder.errors import SimError, ToolError
+from responder.harness.skills import RunbookLibrary
 from responder.sim.metrics import MetricName, ServiceName
 from responder.sim.view import WorldView
 from responder.tools.redaction import REDACTED, redacted_config
 from responder.tools.registry import ToolRegistry, define_tool
+from responder.tools.runbooks import runbook_tools
 from responder.tools.sandbox import sandbox_tool
 from responder.types import (
     ConfigView,
@@ -143,8 +145,10 @@ def get_deploy(world: WorldView, args: GetDeployArgs) -> DeployDetail:
     return DeployDetail(deploy=deploy, config_diff=world.deploy_diff(deploy.id))
 
 
-def read_only_registry() -> ToolRegistry:
-    """The tools the agent may call while investigating: the five reads and the sandbox."""
+def read_only_registry(runbooks: RunbookLibrary | None = None) -> ToolRegistry:
+    """The tools the agent may call while investigating: the five reads, the sandbox and the
+    runbooks (from `runbooks/` unless another library is given)."""
+    library = runbooks if runbooks is not None else RunbookLibrary()
     return ToolRegistry(
         [
             define_tool(
@@ -187,5 +191,6 @@ def read_only_registry() -> ToolRegistry:
                 get_deploy,
             ),
             sandbox_tool(),
+            *runbook_tools(library),
         ]
     )

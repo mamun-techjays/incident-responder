@@ -34,6 +34,7 @@ from responder.types import (
     LogResult,
     MetricPoint,
     MetricSeries,
+    RunbookText,
     ToolRecord,
 )
 
@@ -84,6 +85,8 @@ def shape(record: ToolRecord, max_tokens: int) -> JsonValue:
         return _fit_or_note(_trimmed(whole, "config_diff", limit), limit, "deploy")
     if isinstance(result, ConfigView):
         return _fit_or_note(_trimmed_config(result, limit), limit, "config")
+    if isinstance(result, RunbookText):
+        return _fit_or_note(_trimmed_runbook(result, limit), limit, "runbook")
     return _too_large(record.tool)
 
 
@@ -278,6 +281,23 @@ def _fit_or_note(body: JsonValue, limit: int, kind: str) -> JsonValue:
     return body if size(body) <= limit else _too_large(kind)
 
 
+def _trimmed_runbook(book: RunbookText, limit: int) -> JsonValue:
+    """The runbook with lines dropped from the end of its body until it fits (T2.5)."""
+    lines = book.body.splitlines()
+    total = len(lines)
+    while True:
+        candidate: dict[str, JsonValue] = {
+            "name": book.name,
+            "description": book.description,
+            "body": "\n".join(lines),
+            "shaped": "runbook",
+            "dropped_lines": total - len(lines),
+        }
+        if size(candidate) <= limit or not lines:
+            return candidate
+        lines.pop()
+
+
 def _too_large(kind: str) -> dict[str, JsonValue]:
     return {
         "shaped": "too_large",
@@ -315,7 +335,10 @@ def _history_chars(messages: Sequence[Message]) -> int:
     return sum(len(m.content) for m in messages)
 
 
-_SAME_QUERY_ARGS: Final = ("service", "metric", "deploy_id", "query", "level", "command")
+_SAME_QUERY_ARGS: Final = (
+    *("service", "metric", "deploy_id", "query", "level", "command"),
+    *("name", "symptom"),  # T2.5: runbooks
+)
 
 
 def _superseded(messages: Sequence[Message]) -> list[tuple[int, int]]:

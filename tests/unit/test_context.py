@@ -27,6 +27,7 @@ from responder.types import (
     LogResult,
     MetricPoint,
     MetricSeries,
+    RunbookText,
     ToolOutput,
     ToolRecord,
 )
@@ -370,3 +371,44 @@ def test_different_queries_are_not_superseded() -> None:
     view = model_view(messages, [], 3_000)
 
     assert view == messages  # nothing repeats, so nothing is superseded, even over the limit
+
+
+# --- runbooks (T2.5) ----------------------------------------------------------------------------
+
+
+def test_two_different_runbooks_are_not_superseded() -> None:
+    messages = _conversation(2, 20_000)
+    for index, (call_id, name) in ((2, ("c1", "slow-database")), (4, ("c2", "config-regression"))):
+        call = make_tool_call("load_runbook", {"name": name}, call_id)
+        messages[index] = Message(role="assistant", tool_calls=[call])
+
+    assert model_view(messages, [], 3_000) == messages
+
+
+def test_a_runbook_that_fits_is_shown_whole() -> None:
+    book = RunbookText(name="slow-database", description="latency", body="# Slow\n1. check")
+
+    assert shape(_record(book, "load_runbook"), 1500) == result_body(_record(book, "load_runbook"))
+
+
+def test_a_long_runbook_keeps_its_first_lines_and_says_how_many_were_dropped() -> None:
+    body = "\n".join(f"{n}. step number {n} of the checklist" for n in range(1, 101))
+    book = RunbookText(name="slow-database", description="latency", body=body)
+
+    shaped = shape(_record(book, "load_runbook"), 200)
+
+    assert isinstance(shaped, dict) and shaped["shaped"] == "runbook"
+    assert shaped["name"] == "slow-database" and shaped["description"] == "latency"
+    kept = str(shaped["body"]).splitlines()
+    assert kept == body.splitlines()[: len(kept)] and 0 < len(kept) < 100
+    assert shaped["dropped_lines"] == 100 - len(kept)
+    assert size(shaped) <= budget_chars(200)
+
+
+@given(lines=st.integers(1, 200), max_tokens=st.integers(100, 1500))
+@settings(max_examples=60, deadline=None)
+def test_any_runbook_fits_any_budget(lines: int, max_tokens: int) -> None:
+    body = "\n".join(f"- line {n}: " + "x" * (n % 60) for n in range(lines))
+    book = RunbookText(name="config-regression", description="d" * 200, body=body[:4096])
+
+    assert size(shape(_record(book, "load_runbook"), max_tokens)) <= budget_chars(max_tokens)

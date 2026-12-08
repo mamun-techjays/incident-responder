@@ -14,6 +14,7 @@ from responder.harness.approval import ApprovalGate, ApprovalPolicy, DenyAll, Pe
 from responder.harness.broker import Broker
 from responder.harness.budget import BudgetTracker
 from responder.harness.executor import Executor
+from responder.harness.skills import RunbookLibrary
 from responder.harness.verify import Verifier
 from responder.llm.client import LLMClient
 from responder.observability.trace import Tracer
@@ -36,6 +37,7 @@ class AgentDeps:
     budget: BudgetTracker
     tracer: Tracer
     context: ContextConfig
+    runbooks: RunbookLibrary
     gate: ApprovalGate
     pending: PendingApproval
     broker: Broker
@@ -53,14 +55,17 @@ def make_deps(
     approval: ApprovalPolicy | None = None,
     verify: VerifyConfig = DEFAULT_VERIFY,
     context: ContextConfig = DEFAULT_CONTEXT,
+    runbooks: RunbookLibrary | None = None,
 ) -> AgentDeps:
     """Fresh per-run dependencies; the read-only tools unless another registry is given.
 
     `llm` is used as given: to trace model calls, pass it wrapped in `TracingLLM` with the same
-    tracer (as `run_incident` does). Without an `approval` policy every fix is denied.
+    tracer (as `run_incident` does). Without an `approval` policy every fix is denied. Runbooks
+    come from `runbooks/` unless another library is given.
     """
     view = WorldView(world)
-    tools = registry or read_only_registry()
+    library = runbooks if runbooks is not None else RunbookLibrary()
+    tools = registry or read_only_registry(library)
     gate = ApprovalGate(approval or DenyAll())
     broker = Broker(gate, clock=lambda: view.now)
     return AgentDeps(
@@ -71,6 +76,7 @@ def make_deps(
         budget=BudgetTracker(budget),
         tracer=tracer or Tracer("untraced", (), sim_clock=lambda: view.now),
         context=context,
+        runbooks=library,
         gate=gate,
         pending=PendingApproval(),
         broker=broker,

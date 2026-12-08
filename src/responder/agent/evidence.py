@@ -29,6 +29,8 @@ from responder.types import (
     Diagnosis,
     LogResult,
     MetricSeries,
+    RunbookList,
+    RunbookText,
     SimMinute,
     ToolFailure,
     ToolRecord,
@@ -73,6 +75,8 @@ def describe_ref(ref: str, record: ToolRecord) -> str | None:
         if not result.allowed or ref != record.args.get("command"):
             return None
         return f"{ref}: {result.stdout.splitlines()[0] if result.stdout else ''}"
+    if isinstance(result, RunbookList | RunbookText):
+        return None  # a runbook is guidance written by people, not evidence about the system
     assert_never(result)
 
 
@@ -90,6 +94,11 @@ def evidence_problems(diagnosis: Diagnosis, records: Sequence[ToolRecord]) -> li
             problems.append(
                 f"evidence {n}: tool call {record.id} failed ({record.result.code}), "
                 "so it cannot support a claim"
+            )
+        elif isinstance(record.result, RunbookList | RunbookText):
+            problems.append(
+                f"evidence {n}: {record.id} is a runbook, which is guidance, not evidence; cite "
+                "a tool result that shows the system"
             )
         elif not ref_in_record(item.ref, record):
             problems.append(

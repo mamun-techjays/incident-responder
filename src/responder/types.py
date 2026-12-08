@@ -318,6 +318,25 @@ class DeployDetail(_Frozen):
     config_diff: list[ConfigChange]
 
 
+class RunbookInfo(_Frozen):
+    """A runbook as `list_runbooks` shows it: its name and the symptoms it is for (T2.5)."""
+
+    name: str
+    description: str
+
+
+class RunbookList(_Frozen):
+    runbooks: list[RunbookInfo]
+
+
+class RunbookText(_Frozen):
+    """A runbook as `load_runbook` returns it. Guidance for the model, never evidence."""
+
+    name: str
+    description: str
+    body: str
+
+
 class CommandResult(_Frozen):
     """What the sandbox interpreter returns (SPEC §5.2). A refused command has `allowed=False`."""
 
@@ -326,7 +345,16 @@ class CommandResult(_Frozen):
     reason: str
 
 
-ToolOutput = LogResult | MetricSeries | ConfigView | DeployList | DeployDetail | CommandResult
+ToolOutput = (
+    LogResult
+    | MetricSeries
+    | ConfigView
+    | DeployList
+    | DeployDetail
+    | CommandResult
+    | RunbookList
+    | RunbookText
+)
 """What a read-only tool returns when it succeeds (SPEC §4)."""
 
 ToolErrorCode = Literal["unknown_tool", "invalid_args", "not_found", "output_blocked"]

@@ -22,6 +22,8 @@ READ_TOOLS = [
     "list_deploys",
     "get_deploy",
     "run_readonly_command",
+    "list_runbooks",
+    "load_runbook",
 ]
 
 
@@ -75,6 +77,8 @@ def test_required_args_match_the_spec_table() -> None:
         "list_deploys": [],
         "get_deploy": ["deploy_id"],
         "run_readonly_command": ["command"],
+        "list_runbooks": [],
+        "load_runbook": ["name"],
     }
 
 

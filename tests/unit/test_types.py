@@ -130,6 +130,13 @@ SAMPLES: dict[type[BaseModel], BaseModel] = {
     t.DeployDetail: t.DeployDetail(deploy=_deploy(), config_diff=[_change()]),
     t.ToolFailure: t.ToolFailure(code="not_found", message="unknown deploy 'd-nope'"),
     t.CommandResult: t.CommandResult(allowed=True, stdout="db: data disk 71.0% used", reason="ok"),
+    t.RunbookInfo: t.RunbookInfo(
+        name="slow-database", description="query latency far above normal"
+    ),
+    t.RunbookList: t.RunbookList(
+        runbooks=[t.RunbookInfo(name="slow-database", description="query latency high")]
+    ),
+    t.RunbookText: t.RunbookText(name="slow-database", description="latency", body="# Checklist"),
     t.ToolSpec: t.ToolSpec(
         name="read_config",
         description="Show a service's config.",

@@ -99,7 +99,16 @@ class _Call:
 
 
 _SHAPING_KEYS: Final = frozenset(
-    {"shaped", "note", "dropped", "dropped_keys", "returned", "total_points", "change_point"}
+    {
+        "shaped",
+        "note",
+        "dropped",
+        "dropped_keys",
+        "dropped_lines",
+        "returned",
+        "total_points",
+        "change_point",
+    }
 )
 
 
