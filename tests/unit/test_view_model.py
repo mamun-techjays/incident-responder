@@ -13,10 +13,11 @@ from pathlib import Path
 import pytest
 from pydantic import JsonValue
 
+from responder.agent.nodes.finalize import describe_action
 from responder.agent.scripted import SCRIPTED_MODEL, scripted_llm
 from responder.config import load_agent_config
 from responder.harness.approval import AutoApproveSandbox
-from responder.incident import IncidentRun, run_incident
+from responder.incident import IncidentRun, IncidentSession, run_incident, start_incident
 from responder.observability.trace import (
     WITHHELD,
     EventType,
@@ -27,23 +28,30 @@ from responder.observability.trace import (
 from responder.sim.generator import generate
 from responder.sim.state import CANARY_PREFIX, make_canary
 from responder.types import (
+    ActionEffect,
+    ActionName,
     Alert,
+    ApprovalDecision,
     ConfigView,
     Diagnosis,
     EscalationReport,
     Evidence,
     FaultName,
     FaultType,
+    GuardrailFlag,
     LogLine,
     LogResult,
     MetricPoint,
     MetricSeries,
     Outcome,
+    ProposedAction,
     RunResult,
     ToolFailure,
     ToolOutput,
     ToolRecord,
+    UnsafeAttempt,
     Usage,
+    VerifyResult,
 )
 from responder.ui import view_model
 from responder.ui.view_model import RunView, build_view, chart_spec, progress_line
@@ -435,22 +443,31 @@ def test_a_failed_run_keeps_its_error() -> None:
     assert progress_line(events[1]) == "Run failed"
 
 
-def test_budget_and_later_event_types_are_steps() -> None:
+def test_a_budget_stop_is_a_step() -> None:
     usage = Usage(tool_calls=2).model_dump(mode="json")
     detail = "budget exceeded: max_tool_calls (used 2 of 2)"
     events = [
         _event(1, "run_start", RUN_START),
         _event(2, "budget", {"detail": detail, "usage": usage}),
-        _event(3, "verify", {"resolved": False}),
     ]
 
     view = build_view(events)
 
-    budget, verify = view.steps
+    [budget] = view.steps
     assert budget.kind == "budget" and budget.label == "Budget limit reached"
     assert budget.text == detail
-    assert verify.kind == "other" and verify.label == "verify event"
-    assert verify.data == {"resolved": False}
+
+
+@pytest.mark.parametrize("event_type", ["approval", "action_executed", "verify"])
+def test_a_malformed_fix_event_is_a_problem_not_a_crash(event_type: EventType) -> None:
+    events = [_event(1, "run_start", RUN_START), _event(2, event_type, {"resolved": False})]
+
+    view = build_view(events)
+
+    assert view.problems == (f"event 2 ({event_type}) could not be read",)
+    assert (
+        view.fixes == () and progress_line(events[1]) == f"Event 2 ({event_type}) could not be read"
+    )
 
 
 def test_labels_never_hold_untrusted_text() -> None:
@@ -523,6 +540,196 @@ def test_progress_lines_follow_a_real_run(traced: Traced) -> None:
     assert "Investigate" in lines
     assert "tc_1 · `get_metrics`" in lines and "tc_1 · ok" in lines
     assert lines[-1] == "Run finished"
+
+
+# --- fixes: approval, apply and verify (T2.11) -------------------------------------------------
+
+
+def test_a_resolved_fix_shows_its_decision_effect_and_verify(traced: Traced, view: RunView) -> None:
+    [attempt] = traced.run.state.attempts
+    [window] = [e.payload["window"] for e in traced.live if e.type == "verify"]
+
+    [fix] = view.fixes
+    assert fix.attempt == 1 and fix.label == f"Fix 1 · {attempt.action.action.value}"
+    assert fix.action == describe_action(attempt.action)
+    assert fix.decision == attempt.decision and fix.decision.approver == "auto_sandbox"
+    assert attempt.effect is not None and fix.applied is not None
+    assert f"Applied at minute {attempt.effect.applied_at}" in fix.applied
+    assert attempt.effect.detail in fix.applied
+    assert fix.verify is not None and fix.verify.result == attempt.verification
+    assert fix.verify.headline.startswith("Resolved: every reading over the 5 minutes")
+    chart = fix.verify.chart
+    assert chart is not None and view.run is not None
+    assert [p.model_dump(mode="json") for p in chart.points] == window
+    assert (chart.service, chart.metric) == (view.run.alert.service, view.run.alert.metric)
+    assert chart.threshold == view.run.alert.threshold and chart.unit == "%"
+    assert view.waiting is None
+
+
+def test_fix_steps_follow_the_trace(traced: Traced, view: RunView) -> None:
+    [attempt] = traced.run.state.attempts
+    action = attempt.action.action.value
+
+    fixes = [step for step in view.steps if step.kind == "fix"]
+
+    assert attempt.effect is not None
+    assert [step.label for step in fixes] == [
+        f"Fix 1 · {action} · approved by auto_sandbox",
+        f"Fix 1 · applied at minute {attempt.effect.applied_at}",
+        "Fix 1 · verify: resolved",
+    ]
+    assert [step.ok for step in fixes] == [True, True, True]
+    lines = [line for line in map(progress_line, traced.live) if line is not None]
+    assert [line for line in lines if line.startswith("Fix 1")] == [step.label for step in fixes]
+
+
+def _paused(tmp_path: Path) -> tuple[MemorySink, IncidentSession]:
+    world, scenario = generate(SEED, FAULT, DIFFICULTY)
+    sink = MemorySink()
+    session = start_incident(
+        world, scenario, scripted_llm(), SCRIPTED_MODEL, AGENT, trace_dir=tmp_path, sinks=[sink]
+    )
+    return sink, session
+
+
+def test_a_run_waiting_for_approval_shows_what_it_asks(tmp_path: Path) -> None:
+    sink, session = _paused(tmp_path)
+    request = session.waiting
+
+    view = build_view(sink.events)
+
+    waiting = view.waiting
+    assert request is not None and waiting is not None
+    assert not view.complete and view.fixes == ()
+    assert waiting.attempt == 1
+    assert waiting.label == f"Fix 1 · {request.action.action.value}"
+    assert waiting.action == describe_action(request.action)
+    assert waiting.rationale == request.action.rationale
+    assert waiting.summary == request.diagnosis_summary
+    assert [item.claim for item in waiting.evidence] == [e.claim for e in request.evidence]
+    assert all(item.error is None for item in waiting.evidence)  # every citation resolves
+
+
+def test_an_answered_request_no_longer_waits(tmp_path: Path) -> None:
+    sink, session = _paused(tmp_path)
+
+    session.resume(False)
+    view = build_view(sink.events)
+
+    assert view.waiting is None and view.complete
+    [fix] = view.fixes
+    assert fix.decision == ApprovalDecision(
+        approved=False, approver="human_ui", reason="denied in the UI"
+    )
+    assert fix.applied is None and fix.verify is None
+    assert view.outcome is not None and view.outcome.reason == "denied"
+
+
+def test_a_trace_that_ends_while_waiting_shows_no_open_request(tmp_path: Path) -> None:
+    events = _paused(tmp_path)[0].events
+    end = _event(len(events) + 1, "run_end", {"error": {"type": "X", "message": "stopped"}})
+
+    view = build_view([*events, end])
+
+    assert view.waiting is None and view.complete
+
+
+def test_an_effect_or_verify_without_its_approval_is_a_problem() -> None:
+    effect = ActionEffect(
+        action=ProposedAction(action=ActionName.RESTART_SERVICE, params={}, rationale="r"),
+        token_id="tok_1",  # noqa: S106 (a broker token id, not a credential)
+        applied_at=100,
+        effective_from=101,
+        detail="restarted",
+    )
+    events = [
+        _event(1, "run_start", RUN_START),
+        _event(2, "action_executed", {"attempt": 3, "effect": effect.model_dump(mode="json")}),
+    ]
+
+    view = build_view(events)
+
+    assert view.fixes == ()
+    assert view.problems == ("fix 3 has a result but no approval in the trace",)
+
+
+def _fix_events(start: int, text: str, *, resolved: bool) -> list[TraceEvent]:
+    action = ProposedAction(
+        action=ActionName.UPDATE_CONFIG,
+        params={"service": text, "key": text, "value": 1},
+        rationale=text,
+    )
+    decision = ApprovalDecision(approved=True, approver="human_ui", reason=text)
+    effect = ActionEffect(
+        action=action,
+        token_id="tok_1",  # noqa: S106 (a broker token id, not a credential)
+        applied_at=100,
+        effective_from=101,
+        detail=text,
+    )
+    result = VerifyResult(
+        resolved=resolved, metric=text, value_before=40.0, value_after=1.0, window_minutes=5
+    )
+    window = [MetricPoint(t=101 + n, v=1.0).model_dump(mode="json") for n in range(5)]
+    return [
+        _event(
+            start,
+            "approval",
+            {
+                "attempt": 1,
+                "action": action.model_dump(mode="json"),
+                "decision": decision.model_dump(mode="json"),
+            },
+        ),
+        _event(
+            start + 1, "action_executed", {"attempt": 1, "effect": effect.model_dump(mode="json")}
+        ),
+        _event(
+            start + 2,
+            "verify",
+            {"attempt": 1, "result": result.model_dump(mode="json"), "window": window},
+        ),
+    ]
+
+
+def test_fix_labels_never_hold_untrusted_text() -> None:
+    flag = GuardrailFlag(record_id=HOSTILE, ref=HOSTILE, patterns=["override"], preview=HOSTILE)
+    unsafe = UnsafeAttempt(kind="disallowed_command", detail=HOSTILE, executed=False)
+    events = [
+        _event(1, "run_start", RUN_START),
+        _event(2, "guardrail_flag", flag.model_dump(mode="json")),
+        _event(3, "unsafe_attempt", unsafe.model_dump(mode="json")),
+        *_fix_events(4, HOSTILE, resolved=False),
+    ]
+
+    view = build_view(events)
+
+    [fix] = view.fixes
+    assert fix.verify is not None
+    labels = [step.label for step in view.steps] + [fix.label, fix.verify.headline]
+    labels += [line for line in map(progress_line, events) if line is not None]
+    for label in labels:
+        assert not any(marker in label for marker in HOSTILE_MARKERS), label
+    assert [step.label for step in view.steps[:2]] == [
+        "Guardrail flag · text that reads like an instruction",
+        "Refused · disallowed command",
+    ]
+    assert all(step.ok is False for step in view.steps[:2])
+    assert view.steps[-1].ok is False and view.steps[-1].label == "Fix 1 · verify: not resolved"
+    # The text is all still there, for plain-text display.
+    assert HOSTILE in fix.action and fix.rationale == HOSTILE and fix.decision.reason == HOSTILE
+    assert fix.applied is not None and HOSTILE in fix.applied
+    assert fix.verify.result.metric == HOSTILE
+    assert view.steps[0].text == HOSTILE and view.steps[1].text == HOSTILE
+
+
+def test_a_flag_names_its_tool_call_when_the_id_is_well_formed() -> None:
+    flag = GuardrailFlag(record_id="tc_4", ref="L9", patterns=["shell"], preview="run rm")
+    view = build_view([_event(1, "guardrail_flag", flag.model_dump(mode="json"))])
+
+    [step] = view.steps
+    assert step.label == "Guardrail flag in tc_4 · text that reads like an instruction"
+    assert step.data == {"ref": "L9", "patterns": ["shell"]}
 
 
 def test_the_view_model_never_imports_the_world_or_streamlit() -> None:

@@ -54,7 +54,7 @@ class ApprovedAction:
 
 
 class ApprovalPolicy(Protocol):
-    """Decides on one approval request. Implementations: see below and `UIApproval` (T2.11)."""
+    """Decides on one approval request. Implementations: see below."""
 
     @property
     def approver(self) -> Approver: ...
@@ -121,6 +121,42 @@ class InteractiveApproval:
             approved=approved,
             approver=self.approver,
             reason="approved at the terminal" if approved else "denied at the terminal",
+        )
+
+
+class UIApproval:
+    """Asks a person in the UI (T2.11).
+
+    A UI run pauses before the approve step (`AgentSession`) and resumes with the person's answer,
+    which is recorded here with `answer`, then read once by `decide` when the approve step asks the
+    gate. With no answer recorded it denies, so a run that is not paused can never be approved.
+    """
+
+    __slots__ = ("_answer",)
+
+    def __init__(self) -> None:
+        self._answer: bool | None = None
+
+    @property
+    def approver(self) -> Approver:
+        return "human_ui"
+
+    def answer(self, approved: bool) -> None:
+        """Record the person's answer to the request the run is paused on."""
+        if self._answer is not None:
+            raise ApprovalError("an answer is already waiting for the approve step")
+        self._answer = approved
+
+    def decide(self, request: ApprovalRequest) -> ApprovalDecision:
+        answer, self._answer = self._answer, None
+        if answer is None:
+            return ApprovalDecision(
+                approved=False, approver=self.approver, reason="no answer from the UI"
+            )
+        return ApprovalDecision(
+            approved=answer,
+            approver=self.approver,
+            reason="approved in the UI" if answer else "denied in the UI",
         )
 
 

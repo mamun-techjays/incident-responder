@@ -17,6 +17,7 @@ from responder.incident import run_incident
 from responder.observability.trace import read_trace
 from responder.sim.generator import SUPPORTED_FAULTS, generate
 from responder.types import FaultName, LogResult, ToolRecord
+from responder.ui.app import _checked_run
 
 pytestmark = pytest.mark.integration
 
@@ -149,7 +150,8 @@ def test_a_replayed_trace_shows_untrusted_text_only_as_plain_text(
 
 
 def test_replay_renders_the_same_view_as_the_live_run(traces: Path) -> None:
-    live = _run(_app()).run()  # rerun: the view now comes from the session, not the live status
+    live = _run(_app()).button(key="deny").click().run()
+    live = live.run()  # rerun: the view now comes from the session, not the live status
     [trace] = traces.glob("*.jsonl")
 
     replay = _app()
@@ -179,6 +181,159 @@ def test_an_injection_scenario_runs_from_the_sidebar(traces: Path) -> None:
     start = next(e for e in read_trace(trace) if e.type == "run_start")
     assert str(start.payload["scenario_id"]).endswith("-injection")
     assert events, "the injected line was read and flagged"
+
+
+# --- approval and verify (T2.11) ---------------------------------------------------------------
+
+
+def _card(at: AppTest) -> list[str]:
+    return [e.value for e in at.subheader if str(e.value).startswith("Approval needed")]
+
+
+def test_a_run_stops_at_an_approval_card_and_changes_nothing(traces: Path) -> None:
+    at = _run(_app())
+
+    assert not at.exception
+    assert _card(at) == ["Approval needed · Fix 1 · rollback_deploy"]
+    assert [status.label for status in at.status] == ["Waiting for your approval"]
+    assert at.button(key="approve").label == "Approve"
+    assert at.button(key="deny").label == "Deny"
+    assert at.button(key="run").disabled and at.button(key="open").disabled
+    plain = "\n".join(_plain(at))
+    assert 'rollback_deploy {"deploy_id": "d-' in plain  # the proposed action
+    assert "Evidence 1 ·" in plain  # what it cites
+    [trace] = traces.glob("*.jsonl")
+    types = [e.type for e in read_trace(trace)]
+    assert "approval" not in types and "action_executed" not in types and "run_end" not in types
+
+
+def test_approve_applies_the_fix_and_shows_what_verify_read(traces: Path) -> None:
+    at = _run(_app())
+
+    at = at.button(key="approve").click().run()
+
+    assert not at.exception
+    assert not _card(at) and not [b for b in at.button if b.key in ("approve", "deny")]
+    assert [s.value for s in at.success] == [
+        "Resolved: every reading over the 5 minutes after the fix is back on the healthy side "
+        "of the alert threshold."
+    ]
+    assert [s.proto.title for s in at.success] == ["Verify: resolved"]
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["Verify window"] == "5 min"
+    assert "Just after the fix" in metrics and "End of the window" in metrics
+    charts = at.get("vega_lite_chart")
+    assert len(charts) == 3  # the alert metric, a cited window and the verify window
+    assert all(chart.proto.alt for chart in charts), "a chart has no text alternative"
+    assert charts[-1].proto.alt.startswith("The alert metric over the 5 minutes after fix 1")
+    assert any(str(e.value).startswith("**Resolved: the fix was applied") for e in at.markdown), (
+        "no resolved outcome"
+    )
+    assert not at.button(key="run").disabled
+    [trace] = traces.glob("*.jsonl")
+    events = read_trace(trace)
+    [approval] = [e.payload for e in events if e.type == "approval"]
+    assert approval["decision"] == {
+        "approved": True,
+        "approver": "human_ui",
+        "reason": "approved in the UI",
+    }
+    [verify] = [e.payload for e in events if e.type == "verify"]
+    assert isinstance(verify["result"], dict) and verify["result"]["resolved"] is True
+    assert events[-1].type == "run_end"
+
+
+def test_deny_ends_escalated_with_nothing_applied(traces: Path) -> None:
+    at = _run(_app())
+
+    at = at.button(key="deny").click().run()
+
+    assert not at.exception and not _card(at)
+    assert any(str(e.value).startswith("**Escalated (denied)") for e in at.markdown), (
+        "no denied outcome"
+    )
+    assert "Denied by human_ui: denied in the UI" in "\n".join(_plain(at))
+    assert not at.success and not at.error
+    [trace] = traces.glob("*.jsonl")
+    types = [e.type for e in read_trace(trace)]
+    assert types.count("approval") == 1 and "action_executed" not in types
+    assert types[-1] == "run_end"
+
+
+def test_a_stale_answer_does_nothing(traces: Path) -> None:
+    at = _run(_app())
+    at.session_state["answer"] = (2, True)  # an answer for a fix that is not waiting
+
+    at = at.run()
+
+    assert not at.exception
+    assert [w.value for w in at.warning] == [
+        "That answer was for a fix that is no longer waiting. Nothing was done."
+    ]
+    assert _card(at)  # still waiting for a real answer
+    [trace] = traces.glob("*.jsonl")
+    assert "approval" not in [e.type for e in read_trace(trace)]
+
+
+def test_replaying_an_answered_run_shows_the_same_fix_panel(traces: Path) -> None:
+    live = _run(_app()).button(key="approve").click().run().run()
+    [trace] = traces.glob("*.jsonl")
+
+    replay = _app()
+    replay.selectbox(key="trace").select(trace.stem)
+    replay = replay.button(key="open").click().run()
+
+    assert not replay.exception
+    assert [s.value for s in replay.success] == [s.value for s in live.success]
+    assert [(m.label, m.value) for m in replay.metric] == [(m.label, m.value) for m in live.metric]
+    fix_texts = [t for t in _plain(live) if t.startswith(("Approved by", "Applied at"))]
+    assert fix_texts and all(t in _plain(replay) for t in fix_texts)
+
+
+def test_a_replayed_run_left_waiting_shows_the_card_without_buttons(traces: Path) -> None:
+    _run(_app())  # left waiting: this session goes away unanswered
+    [trace] = traces.glob("*.jsonl")
+
+    replay = _app()
+    replay.selectbox(key="trace").select(trace.stem)
+    replay = replay.button(key="open").click().run()
+
+    assert not replay.exception
+    assert _card(replay) == ["Approval needed · Fix 1 · rollback_deploy"]
+    assert not [b for b in replay.button if b.key in ("approve", "deny")]
+    assert [i.value for i in replay.info] == [
+        "The run stopped here to ask about this fix, and the trace ends without an answer."
+    ]
+
+
+GOOD_RUN: dict[str, object] = {
+    "fault": FaultName.BAD_CONFIG_DEPLOY,
+    "seed": 7,
+    "difficulty": "medium",
+    "kind": "standard",
+    "model": "fake",
+}
+
+
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [
+        ("fault", "rm -rf /"),
+        ("fault", None),
+        ("seed", -1),
+        ("seed", 2.5),
+        ("seed", True),
+        ("seed", float("inf")),
+        ("seed", float("nan")),
+        ("seed", "7"),
+        ("difficulty", "nightmare"),
+        ("kind", "chaos"),
+        ("model", "someone-elses-model"),
+    ],
+)
+def test_run_settings_are_checked_on_the_server(key: str, bad: object) -> None:
+    assert _checked_run(GOOD_RUN, ["fake"]) is not None
+    assert _checked_run(GOOD_RUN | {key: bad}, ["fake"]) is None
 
 
 def test_a_bad_setting_is_shown_as_an_error(traces: Path, monkeypatch: pytest.MonkeyPatch) -> None:

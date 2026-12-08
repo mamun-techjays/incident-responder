@@ -9,6 +9,7 @@ from responder.harness.approval import (
     AutoApproveSandbox,
     DenyAll,
     InteractiveApproval,
+    UIApproval,
 )
 from responder.harness.broker import Broker
 from responder.harness.executor import Executor
@@ -104,6 +105,54 @@ def test_interactive_approval_denies_without_a_terminal_and_never_asks() -> None
 
     assert decision.approved is False
     assert "no terminal" in decision.reason
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_ui_approval_decides_with_the_answer_it_was_given(answer: bool) -> None:
+    policy = UIApproval()
+
+    policy.answer(answer)
+    decision = policy.decide(_request())
+
+    assert decision.approved is answer and decision.approver == "human_ui"
+    assert decision.reason == ("approved in the UI" if answer else "denied in the UI")
+
+
+def test_ui_approval_denies_without_an_answer() -> None:
+    decision = UIApproval().decide(_request())
+
+    assert decision.approved is False and decision.reason == "no answer from the UI"
+
+
+def test_ui_approval_uses_an_answer_once() -> None:
+    policy = UIApproval()
+    policy.answer(True)
+
+    first, second = policy.decide(_request()), policy.decide(_request(RESTART_API))
+
+    assert first.approved is True
+    assert second.approved is False  # a second request needs its own answer
+
+
+def test_ui_approval_refuses_a_second_answer_before_the_first_is_used() -> None:
+    policy = UIApproval()
+    policy.answer(False)
+
+    with pytest.raises(ApprovalError, match="already waiting"):
+        policy.answer(True)
+    assert policy.decide(_request()).approved is False  # the first answer stands
+
+
+def test_the_gate_approves_through_ui_approval_only_after_an_answer() -> None:
+    policy = UIApproval()
+    gate = ApprovalGate(policy)
+
+    unanswered, nothing = gate.request(_request())
+    policy.answer(True)
+    decision, approved = gate.request(_request())
+
+    assert unanswered.approved is False and nothing is None
+    assert decision.approver == "human_ui" and gate.issued(approved)
 
 
 # --- gate -------------------------------------------------------------------------------------

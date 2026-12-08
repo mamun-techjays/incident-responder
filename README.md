@@ -177,8 +177,10 @@ Exit codes:
 `just ui` starts a Streamlit app on `localhost` with usage statistics turned off.
 - **Run an incident:** pick a fault, seed, difficulty and model, and watch the steps as they happen.
 - **Read the result:** metric charts show the alert threshold. Open any evidence item to see the exact log line or metric window it cites.
-- **Replay:** any saved trace from `traces/` renders the same view as a live run.
-- **No actions:** M1 has no buttons that act on the system.
+- **Approve or deny each fix:** a run stops before every fix. The approval card shows the proposed action, the model's rationale, the diagnosis, the evidence it cites and any guardrail flags. Nothing has changed yet. Approve applies that one action in the sandbox, and Deny ends the run as escalated with nothing changed. Run and Open stay off until you answer.
+- **See what verify read:** each fix gets a panel showing who approved it, what was applied, and the alert metric just after the fix and at the end of the verify window, with a chart of the window against the threshold. A fix that did not clear the alert says so, and the agent tries again, asking you again first.
+- **The buttons only answer:** they pass a yes or no to the paused run, and the run's own approval gate decides. The UI holds no approval, token or executor, and a test checks that it names none.
+- **Replay:** any saved trace from `traces/` renders the same view as a live run, fix panels included. A run left waiting shows its approval card without buttons.
 
 ### Traces
 

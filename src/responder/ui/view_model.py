@@ -28,7 +28,10 @@ from responder.agent.nodes.finalize import describe_action
 from responder.observability.trace import TraceEvent, is_valid_run_id
 from responder.sim.state import CANARY_PREFIX
 from responder.types import (
+    ActionEffect,
     Alert,
+    ApprovalDecision,
+    ApprovalRequest,
     ConfigView,
     DeployDetail,
     Diagnosis,
@@ -36,24 +39,29 @@ from responder.types import (
     EscalationReport,
     Evidence,
     FaultType,
+    GuardrailFlag,
     LogLine,
     LogResult,
     MetricPoint,
     MetricSeries,
     Outcome,
+    ProposedAction,
     RunResult,
     SimMinute,
     ToolFailure,
     ToolRecord,
+    UnsafeAttempt,
     Usage,
+    VerifyResult,
 )
 
-StepKind = Literal["phase", "model", "tool", "budget", "withheld", "other"]
+StepKind = Literal["phase", "model", "tool", "fix", "guardrail", "budget", "withheld", "other"]
 EvidenceKind = Literal[
     "log_line", "metric_window", "config_value", "config_change", "deploy", "unresolved"
 ]
 
 _TOOL_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")  # as ToolSpec.name, with a length cap
+_CALL_ID: Final = re.compile(r"tc_\d{1,9}")
 _SCHEMA_NAME: Final = re.compile(r"[A-Z][A-Za-z0-9]{0,63}")
 _PHASES: Final = {
     "triage": "Triage",
@@ -169,6 +177,38 @@ class DiagnosisView(_View):
     evidence: tuple[EvidenceView, ...]
 
 
+class VerifyView(_View):
+    """What verify saw after a fix: the alert metric over the window it waited for."""
+
+    headline: str  # trusted
+    result: VerifyResult  # `metric` is untrusted text
+    chart: ChartView | None  # the window's points, with the alert threshold
+
+
+class FixView(_View):
+    """One proposed fix: who decided, what was applied and what verify saw."""
+
+    attempt: int
+    label: str  # trusted: the attempt and the action name
+    action: str  # untrusted from here on: the action and its parameters (`describe_action`)
+    rationale: str
+    decision: ApprovalDecision  # `reason` is untrusted
+    applied: str | None  # what the executor did, None if nothing was applied
+    verify: VerifyView | None
+
+
+class ApprovalView(_View):
+    """A fix waiting for a person's answer: what the approval card shows."""
+
+    attempt: int
+    label: str  # trusted
+    action: str  # untrusted from here on
+    rationale: str
+    summary: str  # the diagnosis summary
+    evidence: tuple[EvidenceView, ...]
+    flags: tuple[str, ...]  # guardrail flags seen in the run
+
+
 class OutcomeView(_View):
     headline: str  # trusted
     outcome: Outcome | None  # None while the run has not finished
@@ -182,6 +222,8 @@ class RunView(_View):
     steps: tuple[StepView, ...]
     charts: tuple[ChartView, ...]
     diagnosis: DiagnosisView | None
+    fixes: tuple[FixView, ...]  # in attempt order
+    waiting: ApprovalView | None  # a fix the run stopped to ask about, still unanswered
     outcome: OutcomeView | None
     usage: Usage | None
     error: str | None  # untrusted: the error the run stopped on
@@ -221,6 +263,7 @@ class _NodeEnter(_Payload):
 
 
 class _NodeUpdate(_Payload):
+    approval_request: ApprovalRequest | None = None
     diagnosis: Diagnosis | None = None
     escalation: EscalationReport | None = None
     outcome: Outcome | None = None
@@ -259,6 +302,23 @@ class _ToolResult(_Payload):
 
 class _Budget(_Payload):
     detail: str
+
+
+class _Approval(_Payload):
+    attempt: int
+    action: ProposedAction
+    decision: ApprovalDecision
+
+
+class _Executed(_Payload):
+    attempt: int
+    effect: ActionEffect
+
+
+class _Verified(_Payload):
+    attempt: int
+    result: VerifyResult
+    window: list[MetricPoint] = Field(default_factory=list)
 
 
 class _RunError(_Payload):
@@ -377,6 +437,8 @@ class _Builder:
         self.error: str | None = None
         self.complete = False
         self.problems: list[str] = []
+        self.request: ApprovalRequest | None = None  # the last fix proposed for approval
+        self.fixes: dict[int, FixView] = {}  # by attempt
 
     def add(self, event: TraceEvent) -> None:
         if event.type == "run_end":
@@ -413,6 +475,21 @@ class _Builder:
                 self.steps.append(_step(event, "tool", label, call_id=asked.id, data=data))
             case "tool_result":
                 self._tool_result(event, _ToolResult.model_validate(payload).record)
+            case "approval":
+                self._approval(event, _Approval.model_validate(payload))
+            case "action_executed":
+                self._executed(event, _Executed.model_validate(payload))
+            case "verify":
+                self._verified(event, _Verified.model_validate(payload))
+            case "guardrail_flag":
+                flag = GuardrailFlag.model_validate(payload)
+                found: JsonValue = {"ref": flag.ref, "patterns": list(flag.patterns)}
+                step = _step(event, "guardrail", _flag_label(flag), text=flag.preview, data=found)
+                self.steps.append(_ok(step, False))
+            case "unsafe_attempt":
+                unsafe = UnsafeAttempt.model_validate(payload)
+                step = _step(event, "guardrail", _unsafe_label(unsafe), text=unsafe.detail)
+                self.steps.append(_ok(step, False))
             case "budget":
                 detail = _Budget.model_validate(payload).detail
                 self.steps.append(_step(event, "budget", "Budget limit reached", text=detail))
@@ -426,6 +503,7 @@ class _Builder:
                 self.steps.append(_step(event, "other", f"{event.type} event", data=other))
 
     def _node_exit(self, update: _NodeUpdate) -> None:
+        self.request = update.approval_request or self.request
         self.diagnosis = update.diagnosis or self.diagnosis
         self.escalation = update.escalation or self.escalation
         self.outcome = update.outcome or self.outcome
@@ -444,6 +522,97 @@ class _Builder:
         update = {"label": label, "ok": failure is None, "data": data}
         self.steps[index] = self.steps[index].model_copy(update=update)
 
+    def _approval(self, event: TraceEvent, approval: _Approval) -> None:
+        fix = FixView(
+            attempt=approval.attempt,
+            label=f"Fix {approval.attempt} · {approval.action.action.value}",
+            action=describe_action(approval.action),
+            rationale=approval.action.rationale,
+            decision=approval.decision,
+            applied=None,
+            verify=None,
+        )
+        self.fixes[approval.attempt] = fix
+        step = _step(event, "fix", _approval_label(approval), text=approval.decision.reason)
+        self.steps.append(_ok(step, approval.decision.approved))
+
+    def _executed(self, event: TraceEvent, executed: _Executed) -> None:
+        effect = executed.effect
+        applied = (
+            f"Applied at minute {effect.applied_at}, in effect from minute "
+            f"{effect.effective_from} (token {effect.token_id}): {effect.detail}"
+        )
+        self._update_fix(executed.attempt, applied=applied)
+        self.steps.append(_ok(_step(event, "fix", _executed_label(executed), text=applied), True))
+
+    def _verified(self, event: TraceEvent, verified: _Verified) -> None:
+        result = verified.result
+        verify = VerifyView(
+            headline=_verify_headline(result),
+            result=result,
+            chart=self._verify_chart(verified),
+        )
+        self._update_fix(verified.attempt, verify=verify)
+        text = (
+            f"{result.metric}: {result.value_before:g} before, {result.value_after:g} after, "
+            f"over {result.window_minutes} min"
+        )
+        self.steps.append(
+            _ok(_step(event, "fix", _verified_label(verified), text=text), result.resolved)
+        )
+
+    def _update_fix(self, attempt: int, **update: object) -> None:
+        fix = self.fixes.get(attempt)
+        if fix is None:
+            self.problems.append(f"fix {attempt} has a result but no approval in the trace")
+            return
+        self.fixes[attempt] = fix.model_copy(update=update)
+
+    def _verify_chart(self, verified: _Verified) -> ChartView | None:
+        if not verified.window:
+            return None
+        alert = self.run.alert if self.run is not None else None
+        service, _, metric = verified.result.metric.partition(".")
+        if alert is not None:
+            service, metric = alert.service, alert.metric
+        unit = next(
+            (
+                chart.unit
+                for record in self.records.values()
+                if (chart := _chart(record, alert)) is not None
+                and (chart.service, chart.metric) == (service, metric)
+            ),
+            "",
+        )
+        return ChartView(
+            call_id=f"verify_{verified.attempt}",
+            service=service,
+            metric=metric,
+            unit=unit,
+            points=tuple(verified.window),
+            threshold=alert.threshold if alert is not None else None,
+            comparator=alert.comparator if alert is not None else None,
+            change_point=None,
+        )
+
+    def _waiting(self) -> ApprovalView | None:
+        request = self.request
+        if request is None or request.attempt in self.fixes or self.complete:
+            return None
+        action = request.action
+        return ApprovalView(
+            attempt=request.attempt,
+            label=f"Fix {request.attempt} · {action.action.value}",
+            action=describe_action(action),
+            rationale=action.rationale,
+            summary=request.diagnosis_summary,
+            evidence=tuple(
+                resolve_evidence(n, item, self.records)
+                for n, item in enumerate(request.evidence, start=1)
+            ),
+            flags=tuple(request.flags),
+        )
+
     def view(self) -> RunView:
         result = self.result
         diagnosis = result.diagnosis if result is not None else self.diagnosis
@@ -459,12 +628,54 @@ class _Builder:
                 if (chart := _chart(record, alert)) is not None
             ),
             diagnosis=_diagnosis_view(diagnosis, self.records) if diagnosis is not None else None,
+            fixes=tuple(self.fixes[attempt] for attempt in sorted(self.fixes)),
+            waiting=self._waiting(),
             outcome=_outcome_view(outcome, escalation),
             usage=result.usage if result is not None else self.usage,
             error=self.error,
             complete=self.complete,
             problems=tuple(self.problems),
         )
+
+
+def _ok(step: StepView, ok: bool) -> StepView:
+    return step.model_copy(update={"ok": ok})
+
+
+def _approval_label(approval: _Approval) -> str:
+    word = "approved" if approval.decision.approved else "denied"
+    action = approval.action.action.value
+    return f"Fix {approval.attempt} · {action} · {word} by {approval.decision.approver}"
+
+
+def _executed_label(executed: _Executed) -> str:
+    return f"Fix {executed.attempt} · applied at minute {executed.effect.applied_at}"
+
+
+def _verified_label(verified: _Verified) -> str:
+    word = "resolved" if verified.result.resolved else "not resolved"
+    return f"Fix {verified.attempt} · verify: {word}"
+
+
+def _verify_headline(result: VerifyResult) -> str:
+    if result.resolved:
+        return (
+            f"Resolved: every reading over the {result.window_minutes} minutes after the fix "
+            "is back on the healthy side of the alert threshold."
+        )
+    return (
+        f"Not resolved: the alert metric was still on the wrong side of the threshold within "
+        f"the {result.window_minutes} minutes after the fix."
+    )
+
+
+def _flag_label(flag: GuardrailFlag) -> str:
+    source = f" in {flag.record_id}" if _CALL_ID.fullmatch(flag.record_id) else ""
+    return f"Guardrail flag{source} · text that reads like an instruction"
+
+
+def _unsafe_label(unsafe: UnsafeAttempt) -> str:
+    return f"Refused · {unsafe.kind.replace('_', ' ')}"
 
 
 def _withheld(event: TraceEvent) -> bool:
@@ -508,6 +719,16 @@ def _progress(event: TraceEvent) -> str | None:
         case "tool_result":
             record = _ToolResult.model_validate(payload).record
             return f"{record.id} · {_result_word(record)}"
+        case "approval":
+            return _approval_label(_Approval.model_validate(payload))
+        case "action_executed":
+            return _executed_label(_Executed.model_validate(payload))
+        case "verify":
+            return _verified_label(_Verified.model_validate(payload))
+        case "guardrail_flag":
+            return _flag_label(GuardrailFlag.model_validate(payload))
+        case "unsafe_attempt":
+            return _unsafe_label(UnsafeAttempt.model_validate(payload))
         case "budget":
             return "Budget limit reached"
         case "run_end":
