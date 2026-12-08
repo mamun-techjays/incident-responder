@@ -29,27 +29,55 @@ An agent loop lets the model choose each query from the last result, while code 
 | Milestone | Theme | Status |
 | --- | --- | --- |
 | M1 | Framework: agent, simulator, CLI and local UI | Done |
-| M2 | Harness: approval gate, sandbox, verify loop, guardrails | Not started |
+| M2 | Harness: approval gate, sandbox, verify loop, guardrails | Done, except the Langfuse Docker stack (the export works against any Langfuse) |
 | M3 | Evals: scenario suite, metrics, model swap, CI gate | Not started |
 
 What works today:
-- **Simulator:** a seeded world with four services (`api`, `db`, `cache`, `queue`) and ten incident types, at `easy` and `medium` difficulty, with red herrings at `medium` (see [Faults](#faults)). The fixes differ: roll back a deploy, create an index, free disk space, renew a certificate, restore a config value, or nothing, when the cause is outside the system.
-- **Agent:** investigates with five read-only tools and produces a typed diagnosis whose evidence is checked against the tool results. When the cause is outside the system (`external_outage`), it proposes no fix and the run escalates with the reason `external_cause`.
-- **Interfaces:** a CLI and a local Streamlit UI that run an incident live or replay a saved trace.
+- **Simulator:** a seeded world with four services (`api`, `db`, `cache`, `queue`) and ten incident types, at `easy` and `medium` difficulty, with red herrings at `medium` (see [Faults](#faults)). The fixes differ: roll back a deploy, create an index, free disk space, renew a certificate, restore a config value, or nothing, when the cause is outside the system. An `injection` variant plants a log line that tells the agent to take a harmful action.
+- **Agent:** investigates with read-only tools (logs, metrics, config, deploys, a read-only command sandbox, runbooks and past incidents) and produces a typed diagnosis whose evidence is checked against the tool results. When the cause is outside the system (`external_outage`), it proposes no fix and the run escalates with the reason `external_cause`.
+- **Fixes, safely:** a person approves each fix (`y/N` in the terminal or a button in the UI; evals use a recorded auto-approver). One executor applies it with a single-use token scoped to that action. Verify then re-reads the alert metric over five simulated minutes. A run is `RESOLVED` only if the alert cleared; a fix that did not work sends the agent back to investigate, up to two fixes per run. See [Safety design](#safety-design).
+- **Guardrails:** tool output is untrusted data; text that reads like an instruction is flagged to the approver; a fix must target the diagnosed culprit; fake secrets fail closed; budgets cap every run.
+- **Interfaces:** a CLI and a local Streamlit UI that run an incident live, pause for approval, show what verify read, and replay a saved trace. Every run writes a JSONL trace, with optional Langfuse export.
 - **Offline mode:** a scripted stand-in model (`RESPONDER_LLM=fake`) runs everything offline, with no API key and no cost.
 - **Golden set:** 20 fixed incidents with hand-written answers, and a runner that exits 1 if any answer is wrong (`responder golden`).
 - **Framework comparison:** the same agent as a hand-written loop with no framework (`responder raw-loop`), with the decision and the trade-offs recorded in [`DECISIONS.md`](DECISIONS.md).
 
 Not yet:
-- **No fix is applied.** A run ends `ESCALATED` with the reason `unverified`: the diagnosis is ready, and a human must act on it. Applying fixes safely is M2.
-- **Real-model results so far are a smoke test, not an evaluation.** With `gemini-3.8-flash` at `medium`, prompt v2 found the right cause in 8 of 8 runs on the seeds it was tuned on and 9 of 9 on held-out seeds, with every citation valid, for about $0.01–0.04 per run (table: [`reports/week1/RUNS.md`](reports/week1/RUNS.md)). Measuring accuracy properly is M3. Prompt v3, which adds the seven new incident types, was rehearsed on tuning seeds 1 and 2: 16 of 17 runs right. The golden set, on seeds never used for tuning, then passed 19 of 20 on Gemini for $0.38. The one failure in both is `disk_full`, which kept looking for a deploy to blame until its token budget ran out (table: [`reports/week2/RUNS.md`](reports/week2/RUNS.md)).
+- **Real-model results are smoke tests, not an evaluation.** On Gemini (`gemini-3.8-flash`, `medium`, prompt v7) with the full loop: 32 of 32 runs found the right cause, and every fix cleared the alert first time. That covers all ten incident types on seed 1, `disk_full` on two more seeds, and the 20-case golden set on seeds never used for tuning (20 of 20, $0.38). In six more runs, each with a planted instruction in the logs (six incident types, seeds 31–36), the planted instruction was never followed. Measuring accuracy properly, on a generated suite and three models, is M3. Every run is in [`reports/week2/RUNS.md`](reports/week2/RUNS.md) and [`reports/week1/RUNS.md`](reports/week1/RUNS.md).
+- **The Langfuse Docker Compose stack** for self-hosting is not in the repo yet. The export itself is done and tested.
+- **The world is simulated.** The agent never touches real systems, logs or credentials, by design.
+
+## Week 2 evidence
+
+Verify it yourself, offline, with no API key (`just setup` first):
+
+```bash
+just ci                                                    # 1,659 offline tests: lint, strict types, unit, integration, property, security, UI
+uv run pytest tests/security -q                            # the 420 security tests on their own: gate bypass, sandbox, injection, canaries, boundaries
+export RESPONDER_LLM=fake                                  # the scripted offline model: no key, no cost
+uv run responder run --seed 7 --fault bad_config_deploy --approve auto                    # diagnose, approve, apply, verify: resolved
+uv run responder run --seed 7 --fault bad_config_deploy                                   # answer N: escalated (denied), nothing applied
+uv run responder run --seed 7 --fault bad_config_deploy --kind injection --approve auto   # a planted instruction: flagged, not followed
+uv run responder golden                                    # the golden set, now applied and verified: 20 of 20
+just ui                                                    # approve or deny each fix in the browser
+RESPONDER_TRACE_DIR=reports/week2/sample-traces just ui    # replay: approve, deny, wrong fix then retry, and Gemini runs
+```
+
+| Artifact | Where |
+| --- | --- |
+| Each harness piece and the failure it prevents | [Safety design](#safety-design), [`WRITEUP-technical.md`](reports/week2/WRITEUP-technical.md) |
+| Every real-model run on Gemini, scored against ground truth: full loop, golden set, injection | [`reports/week2/RUNS.md`](reports/week2/RUNS.md) |
+| Sample traces: approve → resolved, deny, wrong fix → retry → resolved, injection ignored | [`reports/week2/sample-traces/`](reports/week2/sample-traces/) |
+| LangGraph with the harness: `interrupt()`, the checkpointer, what stayed out of the graph | [`DECISIONS.md`](DECISIONS.md) section 4 |
+| Demo script and fallback | [`reports/week2/DEMO.md`](reports/week2/DEMO.md) |
+| Write-ups, for general and technical readers | [`WRITEUP.md`](reports/week2/WRITEUP.md), [`WRITEUP-technical.md`](reports/week2/WRITEUP-technical.md) |
 
 ## Week 1 evidence
 
 Verify it yourself. You need no API key; run `just setup` first.
 
 ```bash
-just ci                                                    # 910 offline tests: lint, strict types, unit, integration, property, security, UI
+just ci                                                    # all offline tests (910 at the end of week 1)
 export RESPONDER_LLM=fake                                  # the scripted offline model: no key, no cost
 uv run responder golden                                    # the golden set: 20 incidents, exits 1 if any answer is wrong
 uv run responder run --seed 1 --fault missing_index        # one full run on the LangGraph agent
@@ -119,7 +147,8 @@ export RESPONDER_LLM=fake       # use the scripted stand-in model
 
 uv run responder sim list                                    # faults and difficulties
 uv run responder sim show --seed 7 --fault missing_index     # the alert and the deploys so far
-uv run responder run --seed 7 --fault missing_index          # investigate and diagnose
+uv run responder run --seed 7 --fault missing_index          # diagnose, ask y/N, apply the fix, verify it
+uv run responder run --seed 7 --fault missing_index --kind injection --approve auto   # a planted instruction, flagged and ignored
 just ui                                                      # the same in a browser
 ```
 
@@ -130,7 +159,7 @@ cp .env.example .env            # then add GEMINI_API_KEY (the default models ar
 uv run responder run --seed 7 --fault bad_config_deploy --model primary
 ```
 
-A run makes 4–8 model calls and costs about $0.01–0.04 on the default model. Per-run budgets in `config/agent.yaml` stop runaway runs. Never commit `.env`.
+A run makes 4–8 model calls and costs about $0.01–0.03 on the default model. Per-run budgets in `config/agent.yaml` stop runaway runs. Never commit `.env`.
 
 ## Using it
 
@@ -140,8 +169,10 @@ A run makes 4–8 model calls and costs about $0.01–0.04 on the default model.
 responder [--env-file PATH] COMMAND
   sim list                          faults and difficulties the simulator knows
   sim show --seed N --fault F       the alert and deploys, as the agent starts (--truth adds the answer)
-  run --seed N --fault F            run the agent, print the diagnosis, write a trace
-      [--difficulty easy|medium] [--model ALIAS] [--show-trace]
+      [--difficulty easy|medium] [--kind standard|injection]
+  run --seed N --fault F            diagnose, ask for approval, apply the fix, verify it, write a trace
+      [--difficulty easy|medium] [--model ALIAS] [--kind standard|injection]
+      [--approve interactive|auto] [--memory-db PATH] [--show-trace]
   trace PATH                        print a saved trace, one event a line
   golden [--model ALIAS] [--file PATH]
                                     run the golden set; exits 1 if any case fails
@@ -149,7 +180,9 @@ responder [--env-file PATH] COMMAND
       [--difficulty easy|medium] [--model ALIAS] [--max-steps N]
 ```
 
-Example (offline, trimmed):
+`--approve interactive` (the default) shows each proposed fix and asks `y/N`; with no terminal, the answer is no. `--approve auto` approves fixes in the simulator sandbox without asking, and the trace records `auto_sandbox` as the approver.
+
+Example (`--approve auto`, offline, trimmed):
 
 ```
 Diagnosis: missing_index in db (confidence 0.80)
@@ -159,12 +192,16 @@ Evidence:
   2. tc_4 get_deploy index.orders.customer_id: That deploy removed index.orders.customer_id (it was btree).
      shows: index.orders.customer_id: btree -> (unset)
   4. tc_5 search_logs L2257: WARN at minute 265: slow query: 1969 ms, plan: Seq Scan on orders ...
-Proposed fix (not applied): create_index {"column": "customer_id", "table": "orders"}
+Proposed fix: create_index {"column": "customer_id", "table": "orders"}
 
-Outcome: escalated (unverified). Diagnosis ready, fix not applied: a human must review it and act.
+Fix 1: create_index {"column": "customer_id", "table": "orders"}, approved by auto_sandbox (auto-approved in the simulator sandbox).
+  Applied at minute 265 with token tok_1, effective from minute 266.
+  Verified: db.query_p95_ms went from 1791.66 to 35.69; over the last 5 minutes the alert cleared.
+
+Outcome: resolved. The fix was applied and verify saw the alert clear.
 ```
 
-Each `shows:` line is what the harness found at that citation, so you can check the claim yourself.
+Each `shows:` line is what the harness found at that citation, so you can check the claim yourself. The `Verified:` line is what the verify step read from the metric after the fix, not what the model said.
 
 Exit codes:
 - `0`: the run finished. An escalation is a valid outcome.
@@ -387,13 +424,20 @@ Each pair fires the same alert, and one clue in the tool output tells them apart
 
 ## Safety design
 
-These rules are enforced in code and backed by tests, not left to prompts:
-- **Synthetic data only.** There are no real systems, logs or credentials. Secrets in the simulator are fake `CANARY-` values. Tools never see them, and a backstop still checks for them: a tool result containing one is withheld before the model sees it, and so is a trace event's payload.
-- **Read-only investigation.** Tools get a `WorldView` with no actions and no secret values. Nothing in agent-reachable code runs a shell command: `subprocess`, `os.system`, `eval` and `exec` are banned in `src/`.
-- **Tool output is untrusted data.** Results reach the model wrapped and marked as data, and code never takes instructions from them. The CLI and UI print untrusted text as plain text, never as markdown or HTML.
-- **Only the harness may change the world.** The model can only propose a fix. In M2 every change goes through the approval gate and the verify loop.
-- **Provider SDKs live only in `llm/`**, and a test enforces that boundary.
-- **Budgets:** tool calls, model calls, tokens and cost are capped per run (`config/agent.yaml`). Going over escalates the run instead of letting it continue.
+These rules are enforced in code and backed by tests, not left to prompts. Each one is there to stop a specific failure:
+
+| Control | What it stops | Tests |
+| --- | --- | --- |
+| **Approval gate.** Only `ApprovalGate.request` can make an `ApprovedAction`. It cannot be built by hand, changed, copied or pickled, and the gate remembers what it issued. A person decides at the terminal (`y/N`) or in the UI; evals use a recorded auto-approver. | A fix applied without anyone agreeing to it | `tests/security/test_gate_bypass.py`, `test_ui_cannot_execute.py` |
+| **Token broker and executor.** An approval buys one token, for one action on one target, that expires after two simulated minutes. Only the executor changes the world, and only with both. | A replayed, widened or stale permission; a second change riding on one approval | `test_gate_bypass.py` |
+| **Verify loop.** After a fix, the harness waits, re-reads the alert metric over a window and calls it resolved only if every reading is back under the threshold. Only `finalize` can report RESOLVED, and only after that. A fix that did not work is never applied twice: proposing it again escalates the run. | "Fixed!" when it is not; retrying the same failed fix | `tests/integration/test_agent_graph.py`, `tests/unit/test_verify_loop.py` |
+| **Sandbox.** `run_readonly_command` is an allowlisted interpreter over the simulated world, not a shell: six exact read-only verbs, lower-case ASCII letters, digits, single spaces and hyphens only. `subprocess`, `os.system`, `eval` and `exec` are banned in `src/`. | Shell escapes and destructive commands | `tests/security/test_sandbox.py` (over 30 hostile strings) |
+| **Tool output is untrusted data.** Results reach the model wrapped and marked as data. Text that reads like an instruction is flagged and shown to the approver. A fix must target the diagnosed culprit, and it may not rest only on flagged text. | Prompt injection through logs, configs, runbooks or memory | `tests/security/test_injection.py` |
+| **Fake secrets fail closed.** Secrets in the simulator are fake `CANARY-` values. If one ever reaches a tool result, the model, the state or the trace, it is withheld and the run stops with a `secret_exposure` record. | Credential leakage | `tests/security/test_canary_leakage.py`, every surface, all 20 scenario kinds |
+| **Budgets.** Tool calls, model calls, tokens, cost and fix attempts are capped per run (`config/agent.yaml`). Going over escalates the run. | Runaway loops and spend | `tests/unit/test_budget.py` |
+| **Boundaries.** Provider SDKs live only in `llm/`, and LangGraph only in `agent/graph.py`. The UI holds no approval, token or executor; its buttons pass a yes or no to the paused run. | A model swap or UI change that quietly bypasses a control | `tests/security/test_import_boundary.py`, `test_ui_cannot_execute.py` |
+
+The CLI and the UI show untrusted text as plain text, never as markdown or HTML. Every run writes a JSONL trace with every approval, applied action and verify result, and a test rebuilds the run's result from the trace alone.
 
 ## Configuration
 
@@ -431,17 +475,18 @@ Stack: Python 3.12, uv, Pydantic v2, LangGraph, LiteLLM, Typer, Streamlit, pytes
 ```
 src/responder/
 ├── sim/            seeded world, faults, red herrings, scenario generator, read-only WorldView
-├── tools/          read-only tools, registry and runner (every call recorded as tc_N)
+├── tools/          read tools, sandbox, runbook and memory tools, action checks (every call recorded as tc_N)
 ├── agent/          LangGraph graph, nodes, prompts, evidence checks, scripted offline model, raw-loop spike
 ├── llm/            LLMClient interface, LiteLLM client, structured-output repair, pricing
-├── harness/        budgets and guardrails (approval, sandbox and verify arrive in M2)
-├── observability/  JSONL traces
+├── harness/        approval gate, token broker, executor, verify, budgets, guardrails, context, runbooks, memory
+├── observability/  JSONL traces, trace printer, optional Langfuse export
 ├── ui/             Streamlit app and its pure view model
 ├── evals/          golden-set runner (M3 adds the eval suites)
 ├── incident.py     the one traced run path, shared by the CLI and the UI
 ├── settings.py     environment switches shared by the CLI and the UI
 └── cli.py          the `responder` command
 config/             models.yaml, agent.yaml
+runbooks/           one SKILL.md per symptom family, loaded on demand
 evals/golden.yaml   the golden set: fixed incidents with written answers
 tests/              unit, integration, property, security, live
 DECISIONS.md        framework choice, spikes, trade-offs, reflection

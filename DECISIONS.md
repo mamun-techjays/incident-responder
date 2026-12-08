@@ -88,3 +88,15 @@ Week 2 added seven incident types, two answer categories and a new outcome: when
 - **The raw loop did not change either,** and it still diagnoses all ten incident types offline. But it has no escalation path, so it reports an outside cause as a plain diagnosis. The graph turns the same answer into an escalation with its own reason and report.
 - **The budget did its job on a real model.** In the one failed Gemini run (`disk_full`, seed 1), the model kept looking for a deploy to blame after it had the evidence. The token cap stopped the run, and it escalated instead of looping. The raw loop would have stopped only at its step limit.
 - **The open question is unchanged:** how `interrupt()` fits a frozen Pydantic state when the approval gate arrives in M2.
+
+## 4. Week 2: the harness on LangGraph (2026-12-09)
+
+Week 2 added the approval gate, the token broker, the executor, the verify loop with retries, guardrails, a context manager, runbooks, incident memory and a pause in the UI for a person's answer. It was the real test of the choice above.
+
+- **The open question from week 1 is answered: `interrupt()` fits a frozen Pydantic state.** In the UI, the approve node's binding calls `interrupt()` before the node runs, and an in-memory checkpointer holds the state until the person answers. Frozen models needed no change, because the checkpointer stores values and builds new objects when it reads them back. Two details needed care:
+  - LangGraph runs an interrupted node again from the start on resume. So the interrupt sits outside the traced node; inside it, the trace would show the node twice and the gate could be asked twice.
+  - The checkpointer's reader rebuilds any class a checkpoint names, today with only a warning that it "will be blocked in a future version". The serializer gets an allowlist built from the state's own field types.
+- **What stayed out of LangGraph on purpose.** The approval object cannot be copied or pickled, by design, so it never enters the state: it waits in the run's dependencies between approve and apply. The gate, broker, executor and verifier are plain Python with their own tests. LangGraph routes the run; the harness decides what may happen.
+- **The graph grew by four nodes and a loop** (propose → approve → apply → verify, and back to investigate when verify says the alert did not clear). Every route is still a plain function with unit tests, and the README diagram is still drawn from the compiled graph.
+- **The raw loop has no harness.** It diagnoses and stops: no approval, no apply, no verify. Adding them by hand would mean writing the pause and resume, the saved state and the retry routing, which are the parts LangGraph supplied here.
+- **Net: keep LangGraph.** Week 2 used two more of its features, conditional edges for the retry loop and `interrupt()` with a checkpointer for the pause, and nothing else. The one cost was learning how it resumes a node; a test now pins the behaviour (a paused and answered run ends exactly as the same run without a pause, on all ten incident types).
