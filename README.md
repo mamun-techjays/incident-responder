@@ -141,7 +141,8 @@ responder [--env-file PATH] COMMAND
   sim list                          faults and difficulties the simulator knows
   sim show --seed N --fault F       the alert and deploys, as the agent starts (--truth adds the answer)
   run --seed N --fault F            run the agent, print the diagnosis, write a trace
-      [--difficulty easy|medium] [--model ALIAS]
+      [--difficulty easy|medium] [--model ALIAS] [--show-trace]
+  trace PATH                        print a saved trace, one event a line
   golden [--model ALIAS] [--file PATH]
                                     run the golden set; exits 1 if any case fails
   raw-loop --seed N --fault F       the no-framework spike on one incident (no trace)
@@ -182,8 +183,10 @@ Exit codes:
 ### Traces
 
 Every run writes `traces/<run_id>.jsonl`: one event per line for the run start, each graph node, every model call (with tokens and cost), every tool call and result, budget checks and the result.
-- **Secrets:** an event that contains a fake secret is written with its payload withheld.
+- **Secrets:** an event that contains a fake secret is written with its payload withheld, and the run stops (`guardrail`).
 - **Location:** set `RESPONDER_TRACE_DIR` to write traces somewhere else.
+- **Reading one:** `responder run ... --show-trace` prints the trace after the run, one event a line; `responder trace traces/<run_id>.jsonl` prints a saved one. A run can be rebuilt from its trace alone (a test checks it).
+- **Langfuse (optional):** with `RESPONDER_LANGFUSE=1` and `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` (and `LANGFUSE_BASE_URL`, default `http://localhost:3000`), `responder run` also sends the run to Langfuse: one trace with a span per node, a generation per model call (tokens, cost) and a tool observation per tool call. It is off by default. A bad key or an unreachable server stops before the run; an export failure during the run is reported and never fails it.
 
 ## Tools
 
@@ -396,7 +399,7 @@ These rules are enforced in code and backed by tests, not left to prompts:
 | --- | --- |
 | `config/models.yaml` | Model aliases `primary`, `small` and `large`, currently Gemini 3.8 Flash, 3.5 Flash-Lite and 4 Carbon. Each sets its LiteLLM model id, reasoning effort and prices. Code refers to aliases only, so moving to another provider is an edit here. |
 | `config/agent.yaml` | Per-run budgets, verify timing and context limits |
-| `.env` (from `.env.example`) | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `RESPONDER_LLM` (`fake` = offline), `RESPONDER_TRACE_DIR`, `MAX_EVAL_COST_USD` (M3), Langfuse keys (export not built yet) |
+| `.env` (from `.env.example`) | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `RESPONDER_LLM` (`fake` = offline), `RESPONDER_TRACE_DIR`, `MAX_EVAL_COST_USD` (M3), `RESPONDER_LANGFUSE` and the `LANGFUSE_*` keys (optional export) |
 
 No temperature is sent to any model. Each alias sets a reasoning effort instead, which is recorded with every run.
 

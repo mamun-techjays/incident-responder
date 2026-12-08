@@ -39,6 +39,11 @@ def _invoke(
     env = {"RESPONDER_LLM": llm, "RESPONDER_TRACE_DIR": str(tmp_path / "traces")}
     if "RESPONDER_TRACE_DIR" in env_file_text:
         env["RESPONDER_TRACE_DIR"] = None  # let the env file set it
+    for line in env_file_text.splitlines():
+        # The env file writes into os.environ; listing its keys here makes the runner restore them.
+        key = line.partition("=")[0].strip()
+        if key and not key.startswith("#"):
+            env.setdefault(key, None)
     return CliRunner().invoke(app, ["--env-file", str(env_file), *args], env=env, input=stdin)
 
 
@@ -375,3 +380,35 @@ def test_a_standard_run_prints_no_injection_line(tmp_path: Path) -> None:
     result = _invoke(tmp_path, *RUN, "--approve", "auto")
 
     assert result.exit_code == 0 and "Injection (" not in result.output
+
+
+# --- Langfuse export (T2.9) ---------------------------------------------------------------------
+
+
+def test_run_does_not_export_to_langfuse_by_default(tmp_path: Path) -> None:
+    result = _invoke(tmp_path, *RUN, "--approve", "auto")
+
+    assert result.exit_code == 0 and "Langfuse" not in result.output
+
+
+def test_run_with_langfuse_on_but_no_keys_is_a_usage_error(tmp_path: Path) -> None:
+    result = _invoke(tmp_path, *RUN, "--approve", "auto", env_file_text="RESPONDER_LANGFUSE=1\n")
+
+    assert result.exit_code == 2
+    assert "needs LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY" in result.output
+    assert _trace_files(tmp_path / "traces") == []  # nothing ran
+
+
+def test_run_with_an_unreachable_langfuse_stops_before_the_run_and_names_no_key(
+    tmp_path: Path,
+) -> None:
+    env = (
+        "RESPONDER_LANGFUSE=1\nLANGFUSE_PUBLIC_KEY=pk-lf-cli\n"
+        "LANGFUSE_SECRET_KEY=sk-lf-cli-secret\nLANGFUSE_BASE_URL=http://127.0.0.1:9\n"
+    )
+
+    result = _invoke(tmp_path, *RUN, "--approve", "auto", env_file_text=env)
+
+    assert result.exit_code == 2 and "could not be reached" in result.output
+    assert "sk-lf-cli-secret" not in result.output and "pk-lf-cli" not in result.output
+    assert _trace_files(tmp_path / "traces") == []

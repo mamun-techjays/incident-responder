@@ -2,14 +2,16 @@
 
 `sim list|show` inspects the simulator; `run` runs one incident, prints its diagnosis, asks for
 approval of the proposed fix, applies and verifies it, and writes its trace. `golden` runs the
-fixed golden set and `raw-loop` runs the no-framework spike (ADR-0008). `eval`, `report` and
+fixed golden set and `raw-loop` runs the no-framework spike (ADR-0008). `trace PATH` prints a
+saved trace one event per line, as `run --show-trace` does after a run. `eval`, `report` and
 `gate` arrive in M3.
 
 Settings come from the environment, after `--env-file` (default `.env`) is loaded; variables
 already set win:
 - the provider API keys;
 - `RESPONDER_TRACE_DIR` (default `traces`);
-- `RESPONDER_LLM=fake`, which swaps in the offline scripted model.
+- `RESPONDER_LLM=fake`, which swaps in the offline scripted model;
+- `RESPONDER_LANGFUSE=1` with the `LANGFUSE_*` keys, which also exports `run` to Langfuse.
 
 Model output, log lines, config and deploy notes are untrusted. They are printed as plain text
 with control characters replaced, so they cannot drive the terminal.
@@ -44,7 +46,10 @@ from responder.harness.guardrails import describe_flag
 from responder.harness.memory import IncidentMemory
 from responder.incident import IncidentRun, ModelInfo, run_incident
 from responder.llm.client import LLMClient
-from responder.settings import offline, open_model, trace_dir
+from responder.observability.langfuse_export import ExportReport, LangfuseSink, open_langfuse
+from responder.observability.pretty import describe_event
+from responder.observability.trace import read_trace
+from responder.settings import langfuse_settings, offline, open_model, trace_dir
 from responder.sim.generator import SUPPORTED_DIFFICULTIES, SUPPORTED_FAULTS, generate
 from responder.sim.scenario import Difficulty, Scenario
 from responder.sim.view import WorldView
@@ -183,6 +188,9 @@ def run(
             "(seeded with the synthetic history when new). Default: a fresh in-memory store.",
         ),
     ] = None,
+    show_trace: Annotated[
+        bool, typer.Option("--show-trace", help="After the run, print its trace, one event a line.")
+    ] = False,
 ) -> None:
     """Run the agent on one generated incident: diagnose, approve, apply and verify a fix."""
     if approve is Approve.INTERACTIVE and not _stdin_is_tty():
@@ -190,11 +198,13 @@ def run(
             "note: no terminal to ask for approval, so any fix will be denied. "
             "Pass --approve auto to approve fixes in the simulator sandbox."
         )
+    export: LangfuseSink | None = None
     try:
         agent_config = load_agent_config()
         llm, info = _model(model)
         world, scenario = _generate(seed, fault, difficulty, kind)
         memory = IncidentMemory.seeded(memory_db) if memory_db is not None else None
+        export = _open_export()
         incident = run_incident(
             world,
             scenario,
@@ -202,12 +212,20 @@ def run(
             info,
             agent_config,
             trace_dir=trace_dir(),
+            sinks=[export] if export is not None else [],
             approval=_approval(approve),
             memory=memory,
         )
     except (ConfigError, SimError, LLMError) as exc:
+        if export is not None:
+            _print_export(export.close())
         _fail(exc)
     _print_run(incident, info, scenario)
+    if export is not None:
+        _print_export(export.close())
+    if show_trace:
+        typer.echo("")
+        _print_trace(Path(incident.result.trace_path))
     escalation = incident.result.escalation
     if escalation is not None and escalation.reason == "budget":
         raise typer.Exit(EXIT_BUDGET)
@@ -268,6 +286,40 @@ def raw_loop(
     except (ConfigError, SimError, LLMError) as exc:
         _fail(exc)
     _print_raw_loop(result)
+
+
+def _open_export() -> LangfuseSink | None:
+    settings = langfuse_settings()
+    return open_langfuse(settings) if settings is not None else None
+
+
+def _print_export(report: ExportReport) -> None:
+    if report.failures:
+        typer.echo(
+            f"Langfuse: {report.failures} of {report.events} events could not be exported "
+            f"({report.first_failure}); the local trace is complete."
+        )
+        return
+    where = f": {printable(report.trace_url)}" if report.trace_url else ""
+    typer.echo(f"Langfuse: {report.events} events exported{where}")
+
+
+@app.command("trace")
+def show_trace_file(
+    path: Annotated[Path, typer.Argument(help="A trace file, e.g. traces/<run_id>.jsonl.")],
+) -> None:
+    """Print a saved run trace, one event a line."""
+    _print_trace(path)
+
+
+def _print_trace(path: Path) -> None:
+    try:
+        events = read_trace(path)
+    except (OSError, ValueError) as exc:  # pydantic's ValidationError is a ValueError
+        _fail(ConfigError(f"cannot read trace {path}: {type(exc).__name__}"))
+    typer.echo(f"Trace {printable(path.name)}: {len(events)} events")
+    for event in events:
+        typer.echo(printable(describe_event(event)))
 
 
 def _approval(mode: Approve) -> ApprovalPolicy:
