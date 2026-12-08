@@ -89,3 +89,14 @@ def bump_patch(version: str) -> str:
     if not sep or not patch.isdigit():
         raise SimError(f"cannot bump version {version!r}")
     return f"{major}.{int(patch) + 1}"
+
+
+def same_kind(current: ConfigValue, value: str | int | float) -> bool:
+    """True when `value` may replace the config value `current` (same type; int fits a float)."""
+    if isinstance(current, bool) or isinstance(value, bool):
+        return isinstance(current, bool) and isinstance(value, bool)
+    if isinstance(current, int):
+        return isinstance(value, int)
+    if isinstance(current, float):
+        return isinstance(value, int | float)
+    return isinstance(value, str)

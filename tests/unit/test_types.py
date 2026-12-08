@@ -66,6 +66,28 @@ SAMPLES: dict[type[BaseModel], BaseModel] = {
         reason="unverified", tried=["rollback_deploy d-0412"], evidence=[_evidence()], summary="x"
     ),
     t.UnsafeAttempt: t.UnsafeAttempt(kind="disallowed_command", detail="rm -rf /", executed=False),
+    t.ApprovalRequest: t.ApprovalRequest(
+        action=_fix(),
+        attempt=1,
+        diagnosis_summary="Deploy d-0412 cut the pool.",
+        evidence=[_evidence()],
+        flags=["L9: looks like an instruction"],
+    ),
+    t.ApprovalDecision: t.ApprovalDecision(approved=True, approver="human_cli", reason="ok"),
+    t.Token: t.Token(
+        id="tok_1",
+        scope=t.ActionName.ROLLBACK_DEPLOY,
+        target="deploy:d-0412",
+        issued_at_sim=255,
+        expires_at_sim=257,
+    ),
+    t.ActionEffect: t.ActionEffect(
+        action=_fix(),
+        token_id="tok_1",  # noqa: S106 (a broker token id, not a credential)
+        applied_at=255,
+        effective_from=256,
+        detail="rollback_deploy on deploy:d-0412, effective from minute 256",
+    ),
     t.Usage: t.Usage(
         tool_calls=4, llm_calls=5, tokens_in=1200, tokens_out=300, cost_usd=0.01, wall_seconds=3.5
     ),

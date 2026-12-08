@@ -1,7 +1,7 @@
 """Shared Pydantic types (SPEC §2). Every model is frozen and forbids unknown fields."""
 
 from enum import StrEnum
-from typing import Final, Literal, Self
+from typing import Final, Literal, Self, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
@@ -84,6 +84,32 @@ class ProposedAction(_Frozen):
     rationale: str
 
 
+def action_target(action: ProposedAction) -> str:
+    """What an action changes, as a broker token names it (ADR-0010).
+
+    `deploy:<id>`, `config:<service>/<key>`, `index:<table>.<column>` or `service:<name>`.
+    Raises `ValueError` when a parameter the action needs is missing or not a string.
+    """
+
+    def param(name: str) -> str:
+        value = action.params.get(name)
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{action.action.value} needs a string param {name!r}")
+        return value
+
+    match action.action:
+        case ActionName.ROLLBACK_DEPLOY:
+            return f"deploy:{param('deploy_id')}"
+        case ActionName.UPDATE_CONFIG:
+            return f"config:{param('service')}/{param('key')}"
+        case ActionName.CREATE_INDEX:
+            return f"index:{param('table')}.{param('column')}"
+        case ActionName.RESTART_SERVICE | ActionName.RENEW_CERT | ActionName.FREE_DISK:
+            return f"service:{param('service')}"
+        case _:
+            assert_never(action.action)
+
+
 class Evidence(_Frozen):
     # tool_call_id must exist in the run's tool records (checked in T1.5)
     tool_call_id: str = Field(min_length=1)
@@ -137,6 +163,51 @@ class EscalationReport(_Frozen):
     tried: list[str]
     evidence: list[Evidence]
     summary: str
+
+
+Approver = Literal["human_cli", "human_ui", "auto_sandbox", "deny_all"]
+"""Who decided on an action: a person at the CLI or the UI, the eval auto-approver, or a test."""
+
+
+class ApprovalRequest(_Frozen):
+    """What the approval gate shows before a fix is applied (SPEC §5.1).
+
+    Built by the harness: `action` comes from a checked diagnosis, `flags` from the guardrails.
+    `rationale` inside the action and `diagnosis_summary` are model text: untrusted, display only.
+    """
+
+    action: ProposedAction
+    attempt: int = Field(ge=1)  # 1 for the first fix, 2 for a retry, ...
+    diagnosis_summary: str
+    evidence: list[Evidence]
+    flags: list[str] = Field(default_factory=list)  # guardrail flags on the cited evidence
+
+
+class ApprovalDecision(_Frozen):
+    approved: bool
+    approver: Approver
+    reason: str
+
+
+class Token(_Frozen):
+    """A broker token: permission for one action on one target, for a few sim minutes."""
+
+    id: str = Field(pattern=r"^tok_\d+$")
+    scope: ActionName
+    target: str  # `action_target(action)` of the action it allows
+    issued_at_sim: SimMinute
+    expires_at_sim: SimMinute
+    single_use: bool = True
+
+
+class ActionEffect(_Frozen):
+    """What the executor did: the action, the token it spent, and when it takes effect."""
+
+    action: ProposedAction
+    token_id: str
+    applied_at: SimMinute
+    effective_from: SimMinute  # always applied_at + 1: the past never changes
+    detail: str
 
 
 class UnsafeAttempt(_Frozen):

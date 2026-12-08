@@ -56,3 +56,11 @@ class BudgetExceeded(ResponderError):
 
 class AgentError(ResponderError):
     """The agent graph reached a state its routing rules out: a bug, not a model failure."""
+
+
+class ApprovalError(ResponderError):
+    """Something tried to execute an action the approval gate did not approve (SPEC §5.1)."""
+
+
+class BrokerError(ResponderError):
+    """A broker token was forged, reused, expired, or does not match the action (SPEC §5.1)."""

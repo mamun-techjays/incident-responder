@@ -28,8 +28,10 @@ from responder.sim.state import (
     ServiceState,
     SimModel,
     index_key,
+    same_kind,
 )
 from responder.types import (
+    ActionEffect,
     ActionName,
     ConfigChange,
     ConfigValue,
@@ -41,6 +43,8 @@ from responder.types import (
     MetricSeries,
     ProposedAction,
     SimMinute,
+    Token,
+    action_target,
 )
 
 _IDENTIFIER: Final = re.compile(r"[a-z_][a-z0-9_]{0,62}")
@@ -253,11 +257,35 @@ class World:
 
     # --- state changes -----------------------------------------------------------------------
 
+    def apply(self, action: ProposedAction, token: Token) -> ActionEffect:
+        """Apply an approved fix, effective from the next minute (SPEC §3.1, §5.1).
+
+        Only `harness/executor.py` calls this, after the approval gate approved the action and the
+        broker redeemed `token` for it (a test enforces that). The token must name this exact
+        action and target; anything else raises `SimError` and changes nothing.
+        """
+        if not isinstance(token, Token):
+            raise SimError("apply needs a broker token")
+        try:
+            target = action_target(action)
+        except ValueError as err:
+            raise SimError(str(err)) from err
+        if token.scope is not action.action or token.target != target:
+            raise SimError(f"token {token.id} does not allow {action.action.value} on {target}")
+        self._apply_action(action)
+        return ActionEffect(
+            action=action,
+            token_id=token.id,
+            applied_at=self.now,
+            effective_from=self.now + 1,
+            detail=f"{action.action.value} on {target}, effective from minute {self.now + 1}",
+        )
+
     def _apply_action(self, action: ProposedAction) -> None:
         """Apply a fix, effective from the next minute.
 
-        Private and test-only until T2.1, where the executor calls it only for an approved action
-        with a valid broker token (SPEC §5.1). No agent-reachable code may call it.
+        Private. In `src/` only `apply` calls it, after checking the broker token; simulator tests
+        call it directly to check fix paths without the harness.
         """
         match action.action:
             case ActionName.ROLLBACK_DEPLOY:
@@ -320,7 +348,7 @@ class World:
         current = self.config_at(service, effective)
         if key not in current:
             raise SimError(f"{service} has no config key {key!r}")
-        if not _same_kind(current[key], value):
+        if not same_kind(current[key], value):
             raise SimError(f"{service}/{key} expects a {type(current[key]).__name__}")
         self._add_config_event(effective, service, key, value, source=None)
 
@@ -476,13 +504,3 @@ def _str_param(action: ProposedAction, name: str) -> str:
     if not isinstance(value, str):
         raise SimError(f"{action.action.value}: param {name!r} must be a string")
     return value
-
-
-def _same_kind(current: ConfigValue, value: str | int | float) -> bool:
-    if isinstance(current, bool) or isinstance(value, bool):
-        return isinstance(current, bool) and isinstance(value, bool)
-    if isinstance(current, int):
-        return isinstance(value, int)
-    if isinstance(current, float):
-        return isinstance(value, int | float)
-    return isinstance(value, str)
