@@ -9,7 +9,7 @@ approved fixes) and the verifier (which advances the clock and re-reads the aler
 
 from dataclasses import dataclass
 
-from responder.config import BudgetConfig, VerifyConfig
+from responder.config import BudgetConfig, ContextConfig, VerifyConfig
 from responder.harness.approval import ApprovalGate, ApprovalPolicy, DenyAll, PendingApproval
 from responder.harness.broker import Broker
 from responder.harness.budget import BudgetTracker
@@ -24,6 +24,7 @@ from responder.tools.registry import ToolRegistry, ToolRunner
 from responder.types import ToolSpec
 
 DEFAULT_VERIFY = VerifyConfig(wait_min=5, window_min=5)
+DEFAULT_CONTEXT = ContextConfig(max_tokens_per_tool_result=1500)
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,7 @@ class AgentDeps:
     tools: tuple[ToolSpec, ...]
     budget: BudgetTracker
     tracer: Tracer
+    context: ContextConfig
     gate: ApprovalGate
     pending: PendingApproval
     broker: Broker
@@ -50,6 +52,7 @@ def make_deps(
     *,
     approval: ApprovalPolicy | None = None,
     verify: VerifyConfig = DEFAULT_VERIFY,
+    context: ContextConfig = DEFAULT_CONTEXT,
 ) -> AgentDeps:
     """Fresh per-run dependencies; the read-only tools unless another registry is given.
 
@@ -67,6 +70,7 @@ def make_deps(
         tools=tuple(tools.specs()),
         budget=BudgetTracker(budget),
         tracer=tracer or Tracer("untraced", (), sim_clock=lambda: view.now),
+        context=context,
         gate=gate,
         pending=PendingApproval(),
         broker=broker,

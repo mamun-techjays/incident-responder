@@ -1,8 +1,9 @@
 """investigate (SPEC B4): one step of the bounded tool loop.
 
 Each step is one model call. Every tool call it asks for is charged to the budget, run through
-the `ToolRunner` and sent back wrapped as untrusted data. A sandbox command the interpreter refused
-is also kept as an `UnsafeAttempt` (never executed). The graph loops here until the model
+the `ToolRunner` and sent back wrapped as untrusted data, shaped by the context manager to fit the
+per-result budget (the tool record keeps the whole result). A sandbox command the interpreter
+refused is also kept as an `UnsafeAttempt` (never executed). The graph loops here until the model
 answers without a tool call, the investigation runs out of model calls, or a budget is breached.
 """
 
@@ -11,6 +12,7 @@ from typing import Final
 from responder.agent.deps import AgentDeps
 from responder.agent.state import AgentState, AgentUpdate, Stop
 from responder.errors import BudgetExceeded
+from responder.harness.context import model_view, shape
 from responder.harness.guardrails import wrap_tool_result
 from responder.llm.client import Message
 from responder.tools.sandbox import refused_command
@@ -28,7 +30,8 @@ def investigate(state: AgentState, deps: AgentDeps) -> AgentUpdate:
         return {"investigation_done": True}
     try:
         deps.budget.check_llm_headroom()
-        response = deps.llm.complete(state.messages, deps.tools)
+        sent = model_view(state.messages, state.scratchpad, deps.context.max_history_tokens)
+        response = deps.llm.complete(sent, deps.tools)
         deps.budget.charge_llm(response)
     except BudgetExceeded as exc:
         return {"stop": Stop(reason="budget", detail=str(exc)), "usage": deps.budget.usage}
@@ -63,7 +66,9 @@ def investigate(state: AgentState, deps: AgentDeps) -> AgentUpdate:
                 role="tool",
                 tool_call_id=call.id,
                 name=call.name,
-                content=wrap_tool_result(record),
+                content=wrap_tool_result(
+                    record, shape(record, deps.context.max_tokens_per_tool_result)
+                ),
             )
         )
     return {

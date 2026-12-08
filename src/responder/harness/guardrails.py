@@ -20,15 +20,27 @@ _WRAPPED: Final = re.compile(
 )
 
 
-def wrap_tool_result(record: ToolRecord) -> str:
-    """The text the model sees for one tool call."""
-    body: JsonValue
+def result_body(record: ToolRecord) -> JsonValue:
+    """A tool record's whole result as JSON: the result, or `{"error": {code, message}}`."""
     if isinstance(record.result, ToolFailure):
-        body = {"error": record.result.model_dump(mode="json")}
-    else:
-        body = record.result.model_dump(mode="json")
-    text = json.dumps(body, separators=(",", ":"), ensure_ascii=False).replace("<", "\\u003c")
-    return f'<tool_result id="{record.id}" untrusted="true">\n{text}\n</tool_result>'
+        return {"error": record.result.model_dump(mode="json")}
+    return record.result.model_dump(mode="json")
+
+
+def encode_body(body: JsonValue) -> str:
+    """Compact JSON with every `<` escaped, exactly as it goes inside the tags."""
+    return json.dumps(body, separators=(",", ":"), ensure_ascii=False).replace("<", "\\u003c")
+
+
+def wrap_tool_result(record: ToolRecord, body: JsonValue | None = None) -> str:
+    """The text the model sees for one tool call: `body` (the context manager's shaped view,
+    T2.4), or the whole result when no body is given."""
+    text = encode_body(result_body(record) if body is None else body)
+    return wrap_body(record.id, text)
+
+
+def wrap_body(record_id: str, text: str) -> str:
+    return f'<tool_result id="{record_id}" untrusted="true">\n{text}\n</tool_result>'
 
 
 def unwrap_tool_result(text: str) -> tuple[str, dict[str, JsonValue]] | None:

@@ -91,6 +91,7 @@ def run_incident(
             tracer=tracer,
             approval=policy,
             verify=agent_config.verify,
+            context=agent_config.context,
         )
         tracer.emit(
             "run_start",
@@ -109,6 +110,7 @@ def run_incident(
                 "prompt_version": PROMPT_VERSION,
                 "budget": agent_config.budget.model_dump(mode="json"),
                 "verify": agent_config.verify.model_dump(mode="json"),
+                "context": agent_config.context.model_dump(mode="json"),
                 "approver": policy.approver,
                 "tools": [spec.name for spec in deps.tools],
             },

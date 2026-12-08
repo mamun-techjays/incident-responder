@@ -68,6 +68,7 @@ class AgentState(_Frozen):
     approval_request: ApprovalRequest | None = None  # the fix waiting for the gate
     attempts: tuple[FixAttempt, ...] = ()
     verification: VerifyResult | None = None  # the latest verify result
+    scratchpad: tuple[str, ...] = ()  # harness-written notes shown to the model (T2.4)
 
 
 class AgentUpdate(TypedDict, total=False):
@@ -83,6 +84,7 @@ class AgentUpdate(TypedDict, total=False):
     approval_request: ApprovalRequest | None
     attempts: tuple[FixAttempt, ...]
     verification: VerifyResult | None
+    scratchpad: tuple[str, ...]
 
 
 def apply_update(state: AgentState, update: AgentUpdate) -> AgentState:

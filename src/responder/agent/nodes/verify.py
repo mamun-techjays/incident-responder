@@ -12,6 +12,8 @@ from responder.agent.prompts import retry_message
 from responder.agent.state import AgentState, AgentUpdate, Stop
 from responder.errors import AgentError
 from responder.llm.client import Message
+from responder.sim.metrics import SERVICES
+from responder.types import VerifyResult
 
 
 def verify(state: AgentState, deps: AgentDeps) -> AgentUpdate:
@@ -42,4 +44,20 @@ def verify(state: AgentState, deps: AgentDeps) -> AgentUpdate:
         **update,
         "messages": (*state.messages, Message(role="user", content=note)),
         "investigation_done": False,
+        "scratchpad": (*state.scratchpad, _rejected(state, action, result)),
     }
+
+
+def _rejected(state: AgentState, action: str, result: VerifyResult) -> str:
+    """A scratchpad note built from harness values only: the category (an enum), the culprit if
+    it names one of the system's services, the action as the harness describes it, the numbers."""
+    diagnosis = state.diagnosis
+    cause = ""
+    if diagnosis is not None:
+        culprit = diagnosis.culprit_service
+        where = culprit if culprit in SERVICES else "a service outside the system"
+        cause = f" for {diagnosis.category.value} in {where}"
+    return (
+        f"Rejected: {action}{cause} did not clear the alert "
+        f"({result.metric} {result.value_before:g} -> {result.value_after:g})."
+    )

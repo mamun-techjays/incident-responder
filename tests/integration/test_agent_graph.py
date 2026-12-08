@@ -340,6 +340,15 @@ def test_a_wrong_fix_is_verified_as_failed_then_a_different_fix_resolves() -> No
     retry = llm.requests[4].messages[-1]  # the harness's note, then the model looks again
     assert retry.role == "user" and retry.content.startswith("Fix attempt 1 did not clear")
     assert "restart_service" in retry.content and "not resolved" in retry.content
+    checked = first.verification
+    note = (
+        f'Rejected: restart_service {{"service": "api"}} for bad_config_deploy in api did not '
+        f"clear the alert ({checked.metric} {checked.value_before:g} -> {checked.value_after:g})."
+    )
+    assert llm.requests[4].messages[0].content.endswith(note)  # the harness's scratchpad ...
+    assert llm.requests[5].response_schema == "Diagnosis"
+    assert llm.requests[5].messages[0].content.endswith(note)  # ... in the diagnosis call too
+    assert final.scratchpad == (note,)
     assert llm.remaining == 0
 
 

@@ -16,6 +16,7 @@ from responder.agent.evidence import evidence_problems
 from responder.agent.prompts import DIAGNOSE_PROMPT, evidence_repair_prompt
 from responder.agent.state import AgentState, AgentUpdate, Stop
 from responder.errors import BudgetExceeded, StructuredOutputError
+from responder.harness.context import model_view
 from responder.llm.client import Message
 from responder.tools.actions import validate_action
 from responder.types import Diagnosis, FaultType
@@ -29,7 +30,7 @@ def diagnose(state: AgentState, deps: AgentDeps) -> AgentUpdate:
     for attempt in range(1 + EVIDENCE_RETRIES):
         if attempt > 0:
             history.append(Message(role="user", content=evidence_repair_prompt(problems)))
-        answer = _ask(history, deps)
+        answer = _ask(model_view(history, state.scratchpad, deps.context.max_history_tokens), deps)
         if isinstance(answer, Stop):
             return _update(history, deps, stop=answer)
         history.append(Message(role="assistant", content=answer.model_dump_json()))

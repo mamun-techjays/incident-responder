@@ -25,10 +25,12 @@ from responder.agent.prompts import system_prompt
 from responder.agent.state import AgentState, Stop, apply_update
 from responder.config import BudgetConfig
 from responder.errors import AgentError
+from responder.harness.context import budget_chars
+from responder.harness.guardrails import unwrap_tool_result
 from responder.llm.client import ToolCall, make_tool_call
 from responder.llm.fake import FakeLLM, Step, reply
 from responder.sim.generator import generate
-from responder.types import FaultName, FaultType, Outcome, ToolFailure, VerifyResult
+from responder.types import FaultName, FaultType, LogResult, Outcome, ToolFailure, VerifyResult
 
 SEED = 7
 SRC = Path(__file__).resolve().parents[2] / "src" / "responder"
@@ -376,3 +378,39 @@ def test_only_the_graph_module_imports_langgraph(path: Path) -> None:
         for alias in node.names
     } | {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     assert not any(name.split(".")[0] == "langgraph" for name in imported)
+
+
+# --- the context manager in the loop (T2.4) ----------------------------------------------------
+
+
+def test_a_large_tool_result_reaches_the_model_shaped_and_stays_whole_in_the_record() -> None:
+    now = SCENARIO.alert.fired_at
+    wide = reply(
+        tool_calls=[
+            _call("search_logs", "c1", service="api", start_min=now - 119, end_min=now, limit=200)
+        ]
+    )
+    deps = _setup([wide])
+    state = _started(deps)
+
+    state = apply_update(state, investigate(state, deps))
+
+    record = state.tool_records[0]
+    assert isinstance(record.result, LogResult) and len(record.result.lines) == 200
+    unwrapped = unwrap_tool_result(state.messages[-1].content)
+    assert unwrapped is not None and unwrapped[1]["shaped"] == "logs"
+    assert (
+        len(state.messages[-1].content)
+        <= budget_chars(deps.context.max_tokens_per_tool_result) + 80
+    )
+
+
+def test_scratchpad_notes_reach_the_model_in_the_system_message() -> None:
+    deps = _setup([reply("done")])
+    state = _started(deps).model_copy(update={"scratchpad": ("Rejected: a fix that failed.",)})
+
+    investigate(state, deps)
+
+    sent = _fake(deps).requests[-1].messages
+    assert sent[0].role == "system" and sent[0].content.endswith("- Rejected: a fix that failed.")
+    assert state.messages[0].content == system_prompt(BUDGET)  # the state itself is unchanged

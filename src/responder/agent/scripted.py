@@ -39,7 +39,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Final
 
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from responder.agent.nodes.finalize import describe_action
 from responder.errors import LLMError
@@ -93,9 +93,38 @@ class _Call:
 
     def parsed[M: BaseModel](self, model: type[M]) -> M | None:
         try:
-            return model.model_validate(self.body)
+            return model.model_validate(_unshaped(self.body))
         except ValidationError:  # an error result: {"error": ...}
             return None
+
+
+_SHAPING_KEYS: Final = frozenset(
+    {"shaped", "note", "dropped", "dropped_keys", "returned", "total_points", "change_point"}
+)
+
+
+def _unshaped(body: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """A result the context manager shaped (T2.4), read back as the plain result it came from:
+    the lines it kept plus each pattern's newest line, or the points it kept."""
+    kind = body.get("shaped")
+    if kind is None:
+        return body
+    if kind == "logs":
+        patterns = body.get("patterns")
+        kept = body.get("lines")
+        lines: list[JsonValue] = list(kept) if isinstance(kept, list) else []
+        if isinstance(patterns, list):
+            lines += [p["newest"] for p in patterns if isinstance(p, dict) and "newest" in p]
+        parsed = {line.id: line for line in TypeAdapter(list[LogLine]).validate_python(lines)}
+        ordered = sorted(parsed.values(), key=lambda line: (line.ts, int(line.id[1:])))
+        return {
+            "lines": [line.model_dump(mode="json") for line in ordered],
+            "total_matches": body.get("total_matches", len(ordered)),
+            "truncated": body.get("truncated", False),
+        }
+    if kind == "metrics":
+        return {"unit": body.get("unit"), "points": body.get("points")}
+    return {key: value for key, value in body.items() if key not in _SHAPING_KEYS}
 
 
 @dataclass(frozen=True, slots=True)

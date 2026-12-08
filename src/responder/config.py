@@ -70,6 +70,7 @@ class VerifyConfig(_Config):
 
 class ContextConfig(_Config):
     max_tokens_per_tool_result: int = Field(ge=100)
+    max_history_tokens: int = Field(default=12_000, ge=1_000)  # T2.4: superseded results shrink
 
 
 class AgentConfig(_Config):
