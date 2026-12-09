@@ -59,6 +59,7 @@ StepKind = Literal["phase", "model", "tool", "fix", "guardrail", "budget", "with
 EvidenceKind = Literal[
     "log_line", "metric_window", "config_value", "config_change", "deploy", "unresolved"
 ]
+StageStatus = Literal["done", "waiting", "todo", "skipped", "stopped", "resolved", "escalated"]
 
 _TOOL_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")  # as ToolSpec.name, with a length cap
 _CALL_ID: Final = re.compile(r"tc_\d{1,9}")
@@ -74,6 +75,10 @@ _PHASES: Final = {
     "finalize": "Finalize",
     "escalate": "Escalate",
 }
+_NODES: Final = {label: node for node, label in _PHASES.items()}
+# The path a run takes before its outcome, in order. Finalize and escalate end it.
+_TRACK: Final = ("triage", "investigate", "diagnose", "propose", "approve", "apply", "verify")
+_FIX_STAGES: Final = frozenset({"propose", "approve", "apply", "verify"})
 _KIND_NAMES: Final[dict[EvidenceKind, str]] = {
     "log_line": "log line",
     "metric_window": "metric window",
@@ -217,6 +222,13 @@ class OutcomeView(_View):
     tried: tuple[str, ...]  # untrusted: the tool calls, with their arguments
 
 
+class StageView(_View):
+    """One stage of the run's path, for the phase tracker."""
+
+    label: str  # trusted: a fixed stage name, with a count when it ran more than once
+    status: StageStatus
+
+
 class RunView(_View):
     run: RunInfo | None  # None if the trace has no readable `run_start`
     steps: tuple[StepView, ...]
@@ -340,6 +352,50 @@ def build_view(events: Iterable[TraceEvent]) -> RunView:
     for event in events:
         builder.add(event)
     return builder.view()
+
+
+def stage_track(view: RunView) -> tuple[StageView, ...]:
+    """Where the run has been, as the trace shows it: each stage of its path, then its outcome.
+
+    A stage it entered is `done`, and the one it stopped to ask a person about is `waiting`. A fix
+    stage that ran more than once, as after a retry, says how many times (investigate loops once
+    per model turn, so its count says nothing). A finished run `skipped` the stages it never
+    reached; an unfinished one has them still `todo`, and a trace that ends or fails without an
+    outcome marks its last stage `stopped`.
+    """
+    entered = [
+        _NODES[step.label] for step in view.steps if step.kind == "phase" and step.label in _NODES
+    ]
+    outcome = _outcome_stage(view)
+    ended = outcome.status in ("resolved", "escalated")
+    stopped = not ended and view.waiting is None  # it failed, or its trace ends mid-run
+    last = next((node for node in reversed(entered) if node in _TRACK), None)
+    stages: list[StageView] = []
+    for node in _TRACK:
+        runs = entered.count(node)
+        counted = runs > 1 and node in _FIX_STAGES
+        label = _PHASES[node] + (f" x{runs}" if counted else "")
+        if view.waiting is not None and node == "approve":
+            status: StageStatus = "waiting"
+        elif runs and stopped and node == last:
+            status = "stopped"
+        elif runs:
+            status = "done"
+        else:
+            status = "skipped" if ended or view.complete else "todo"
+        stages.append(StageView(label=label, status=status))
+    return (*stages, outcome)
+
+
+def _outcome_stage(view: RunView) -> StageView:
+    shown = view.outcome
+    if shown is not None and shown.outcome is Outcome.RESOLVED:
+        return StageView(label="Resolved", status="resolved")
+    if shown is not None and (shown.outcome is Outcome.ESCALATED or shown.reason is not None):
+        return StageView(label="Escalated", status="escalated")
+    if view.error is not None or (view.complete and view.waiting is None):
+        return StageView(label="Failed", status="stopped")
+    return StageView(label="Outcome", status="todo")
 
 
 def progress_line(event: TraceEvent) -> str | None:

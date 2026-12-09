@@ -54,7 +54,7 @@ from responder.types import (
     VerifyResult,
 )
 from responder.ui import view_model
-from responder.ui.view_model import RunView, build_view, chart_spec, progress_line
+from responder.ui.view_model import RunView, build_view, chart_spec, progress_line, stage_track
 
 AGENT = load_agent_config(Path(__file__).resolve().parents[2] / "config" / "agent.yaml")
 SEED, FAULT, DIFFICULTY = 7, FaultType.BAD_CONFIG_DEPLOY, "medium"
@@ -730,6 +730,100 @@ def test_a_flag_names_its_tool_call_when_the_id_is_well_formed() -> None:
     [step] = view.steps
     assert step.label == "Guardrail flag in tc_4 · text that reads like an instruction"
     assert step.data == {"ref": "L9", "patterns": ["shell"]}
+
+
+# --- the stage tracker ----------------------------------------------------------------------------
+
+
+def _stages(view: RunView) -> list[tuple[str, str]]:
+    return [(stage.label, stage.status) for stage in stage_track(view)]
+
+
+def _entered(nodes: list[str]) -> list[TraceEvent]:
+    return [_event(1, "run_start", RUN_START)] + [
+        _event(n, "node_enter", {"node": node}) for n, node in enumerate(nodes, start=2)
+    ]
+
+
+def test_a_resolved_run_went_through_every_stage(view: RunView) -> None:
+    assert _stages(view) == [
+        ("Triage", "done"),
+        ("Investigate", "done"),
+        ("Diagnose", "done"),
+        ("Propose fix", "done"),
+        ("Approve", "done"),
+        ("Apply", "done"),
+        ("Verify", "done"),
+        ("Resolved", "resolved"),
+    ]
+
+
+def test_a_paused_run_waits_at_approve(tmp_path: Path) -> None:
+    sink, _ = _paused(tmp_path)
+
+    stages = _stages(build_view(sink.events))
+
+    assert stages == [
+        ("Triage", "done"),
+        ("Investigate", "done"),
+        ("Diagnose", "done"),
+        ("Propose fix", "done"),
+        ("Approve", "waiting"),
+        ("Apply", "todo"),
+        ("Verify", "todo"),
+        ("Outcome", "todo"),
+    ]
+
+
+def test_a_denied_run_never_reaches_apply_or_verify(tmp_path: Path) -> None:
+    sink, session = _paused(tmp_path)
+
+    session.resume(False)
+    stages = _stages(build_view(sink.events))
+
+    assert dict(stages[:-1])["Approve"] == "done"
+    assert dict(stages[:-1])["Apply"] == dict(stages[:-1])["Verify"] == "skipped"
+    assert stages[-1] == ("Escalated", "escalated")
+
+
+def test_a_retry_counts_each_fix_stage_but_not_investigate() -> None:
+    fix = ["propose", "approve", "apply", "verify"]
+    nodes = ["triage", "investigate", "investigate", "diagnose", *fix]
+    nodes += ["investigate", "diagnose", *fix, "finalize"]
+    events = _entered(nodes)
+    events.append(_event(len(events) + 1, "node_exit", {"update": {"outcome": "resolved"}}))
+
+    stages = _stages(build_view(events))
+
+    assert [label for label, _ in stages] == [
+        "Triage",
+        "Investigate",
+        "Diagnose",
+        "Propose fix x2",
+        "Approve x2",
+        "Apply x2",
+        "Verify x2",
+        "Resolved",
+    ]
+    assert all(status in ("done", "resolved") for _, status in stages)
+
+
+def test_a_trace_that_ends_mid_run_stops_at_its_last_stage() -> None:
+    stages = _stages(build_view(_entered(["triage", "investigate"])))
+
+    assert stages[:3] == [("Triage", "done"), ("Investigate", "stopped"), ("Diagnose", "todo")]
+    assert stages[-1] == ("Outcome", "todo")
+
+
+def test_a_failed_run_stops_where_it_failed() -> None:
+    events = _entered(["triage", "investigate"])
+    error: dict[str, JsonValue] = {"type": "LLMError", "message": "model call failed"}
+    events.append(_event(len(events) + 1, "run_end", {"error": error}))
+
+    stages = _stages(build_view(events))
+
+    assert stages[1:3] == [("Investigate", "stopped"), ("Diagnose", "skipped")]
+    assert stages[-1] == ("Failed", "stopped")
 
 
 def test_the_view_model_never_imports_the_world_or_streamlit() -> None:

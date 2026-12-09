@@ -7,3 +7,80 @@ address = "localhost"
 [browser]
 # Send no usage statistics: the UI talks to nothing but this machine.
 gatherUsageStats = false
+
+# A calm slate-and-blue look for an operations tool, in light and dark (the settings menu keeps
+# the appearance toggle). System fonts only: a web font would make the browser fetch from
+# outside this machine.
+[theme]
+font = "sans-serif"
+codeFont = "monospace"
+codeFontSize = "0.85rem"
+baseRadius = "8px"
+buttonRadius = "8px"
+showWidgetBorder = true
+showSidebarBorder = true
+headingFontWeights = [700, 600, 600, 600, 600, 600]
+metricValueFontSize = "1.6rem"
+metricValueFontWeight = 600
+linkUnderline = false
+paddingTop = "2rem"
+paddingBottom = "3rem"
+
+[theme.light]
+primaryColor = "#1D4ED8"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F1F5F9"
+codeBackgroundColor = "#F1F5F9"
+textColor = "#0F172A"
+linkColor = "#1D4ED8"
+borderColor = "#CBD5E1"
+codeTextColor = "#1E293B"
+greenColor = "#15803D"
+redColor = "#B91C1C"
+orangeColor = "#C2410C"
+yellowColor = "#A16207"
+blueColor = "#1D4ED8"
+violetColor = "#6D28D9"
+grayColor = "#475569"
+chartCategoricalColors = ["#1D4ED8", "#059669", "#7C3AED", "#DC2626", "#D97706", "#0284C7"]
+
+[theme.dark]
+primaryColor = "#2563EB"
+backgroundColor = "#0F172A"
+secondaryBackgroundColor = "#1E293B"
+codeBackgroundColor = "#1E293B"
+textColor = "#F1F5F9"
+linkColor = "#60A5FA"
+borderColor = "#334155"
+codeTextColor = "#CBD5E1"
+greenColor = "#4ADE80"
+redColor = "#F87171"
+orangeColor = "#FB923C"
+yellowColor = "#FACC15"
+blueColor = "#60A5FA"
+violetColor = "#A78BFA"
+grayColor = "#94A3B8"
+chartCategoricalColors = ["#60A5FA", "#34D399", "#A78BFA", "#F87171", "#FBBF24", "#38BDF8"]
+
+[theme.sidebar]
+paddingTop = "1rem"
+
+[theme.light.sidebar]
+backgroundColor = "#F8FAFC"
+secondaryBackgroundColor = "#EEF2F7"
+codeBackgroundColor = "#E2E8F0"
+codeTextColor = "#1E293B"
+textColor = "#0F172A"
+borderColor = "#CBD5E1"
+primaryColor = "#1D4ED8"
+linkColor = "#1D4ED8"
+
+[theme.dark.sidebar]
+backgroundColor = "#020617"
+secondaryBackgroundColor = "#1E293B"
+codeBackgroundColor = "#1E293B"
+codeTextColor = "#CBD5E1"
+textColor = "#F1F5F9"
+borderColor = "#334155"
+primaryColor = "#2563EB"
+linkColor = "#60A5FA"

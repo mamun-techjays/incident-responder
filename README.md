@@ -82,7 +82,7 @@ export RESPONDER_LLM=fake                                  # the scripted offlin
 uv run responder golden                                    # the golden set: 20 incidents, exits 1 if any answer is wrong
 uv run responder run --seed 1 --fault missing_index        # one full run on the LangGraph agent
 uv run responder raw-loop --seed 1 --fault missing_index   # the same task as a raw loop, no framework
-RESPONDER_TRACE_DIR=reports/week1/sample-traces just ui    # replay real Gemini runs ("Replay a trace" in the sidebar)
+RESPONDER_TRACE_DIR=reports/week1/sample-traces just ui    # replay real Gemini runs ("Replay a saved run" in the sidebar)
 ```
 
 | Artifact | Where |
@@ -211,13 +211,14 @@ Exit codes:
 
 ### UI
 
-`just ui` starts a Streamlit app on `localhost` with usage statistics turned off.
-- **Run an incident:** pick a fault, seed, difficulty and model, and watch the steps as they happen.
-- **Read the result:** metric charts show the alert threshold. Open any evidence item to see the exact log line or metric window it cites.
+`just ui` starts a Streamlit app on `localhost` with usage statistics turned off. It has a light and a dark theme (switch them in the settings menu) and loads nothing from outside your machine, not even fonts.
+- **Run an incident:** pick an incident type, seed, difficulty, scenario (standard or prompt injection) and model, and watch the steps as they happen.
+- **See where the run stands:** a banner says whether the run is waiting for you, resolved or escalated. A row of stages (triage, investigate, diagnose, propose, approve, apply, verify, then the outcome) shows how far it got; after a retry, the fix stages show a count.
 - **Approve or deny each fix:** a run stops before every fix. The approval card shows the proposed action, the model's rationale, the diagnosis, the evidence it cites and any guardrail flags. Nothing has changed yet. Approve applies that one action in the sandbox, and Deny ends the run as escalated with nothing changed. Run and Open stay off until you answer.
-- **See what verify read:** each fix gets a panel showing who approved it, what was applied, and the alert metric just after the fix and at the end of the verify window, with a chart of the window against the threshold. A fix that did not clear the alert says so, and the agent tries again, asking you again first.
+- **See what verify read:** each fix gets a card showing who approved it, what was applied, and the alert metric just after the fix and at the end of the verify window, how far it moved, and a chart of the window against the threshold. A fix that did not clear the alert says so, and the agent tries again, asking you again first.
 - **The buttons only answer:** they pass a yes or no to the paused run, and the run's own approval gate decides. The UI holds no approval, token or executor, and a test checks that it names none.
-- **Replay:** any saved trace from `traces/` renders the same view as a live run, fix panels included. A run left waiting shows its approval card without buttons.
+- **Dig in:** tabs hold the timeline of every model call, tool call and harness step; the metric charts against the alert threshold; the cited evidence, each opening on the exact log line or metric window; and the run's model, tokens and cost.
+- **Replay:** any saved trace from `traces/` renders the same view as a live run, fix cards included. A run left waiting shows its approval card without buttons.
 
 ### Traces
 
