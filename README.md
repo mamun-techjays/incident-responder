@@ -1,6 +1,6 @@
-# Verify-First Incident Responder
+<h1 align="center">Incident Responder</h1>
 
-**An AI on-call agent that finds the root cause of an alert, proposes a fix, applies it only after a person says yes, and then proves the fix worked.**
+<p align="center"><b>An AI on-call agent that finds the root cause of an alert, proposes a fix, applies it only after a person says yes, and then proves the fix worked.</b></p>
 
 When an alert fires, the on-call engineer has to dig through logs, metrics and recent changes to find the cause. That takes time, often at night, and often on a service they did not build. Most AI tools for operations stop at an answer. This one starts investigating right away, backs every claim with evidence you can check, applies the fix only after a person approves it, and calls the incident resolved only once the alert has actually cleared.
 
