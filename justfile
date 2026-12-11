@@ -35,6 +35,18 @@ graph:
 ui:
     uv run streamlit run src/responder/ui/app.py
 
+# Self-hosted Langfuse (ADR-0012), on 127.0.0.1 only. Write its secrets once:
+langfuse-env:
+    uv run python deploy/langfuse/make_env.py
+
+# Start Langfuse at http://localhost:3000 (pulls the images the first time)
+langfuse-up:
+    docker compose -f deploy/langfuse/docker-compose.yml --env-file deploy/langfuse/.env up -d --wait
+
+# Stop Langfuse; its data stays in Docker volumes for the next `just langfuse-up`
+langfuse-down:
+    docker compose -f deploy/langfuse/docker-compose.yml --env-file deploy/langfuse/.env down
+
 # 10 dev scenarios with a real model (needs an API key; costs money). Works from T3.2.
 eval-smoke model="primary":
     uv run responder eval --suite v1 --split dev --model {{model}} --limit 10
