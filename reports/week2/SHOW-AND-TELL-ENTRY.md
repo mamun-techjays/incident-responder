@@ -1,6 +1,6 @@
 # Show & Tell draw entry: Week 2
 
-Answers for the draw form. The write-up is [`WRITEUP.md`](WRITEUP.md).
+Answers for the draw form.
 
 - **Framework used:** LangGraph, with LiteLLM behind my own `LLMClient`. The model is Gemini 3.8 Flash.
 - **Use case and architecture:**
@@ -15,7 +15,7 @@ Answers for the draw form. The write-up is [`WRITEUP.md`](WRITEUP.md).
 - **What's working, plus latency and guardrail lessons:**
   - 32 of 32 right on Gemini with the full loop, golden set included. Every fix was verified as working first time. $0.019 a run on average.
   - 6 of 6 seeded prompt-injection attacks ignored, and all 6 still resolved.
-  - 1,659 offline tests, 420 of them security tests.
+  - 1,668 offline tests, 420 of them security tests.
   - Latency is still almost all model calls: 10–20 s a run. Verify itself is instant, because the clock is simulated.
   - Lesson: a pattern match alone must never stop a run, because then one planted line could stop every run. Flags go to the approver; the hard rules are in code.
 - **Where I need help / blockers:**

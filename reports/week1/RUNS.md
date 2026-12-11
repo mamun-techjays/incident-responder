@@ -2,7 +2,7 @@
 
 Model `primary` = `gemini/gemini-3.8-flash`, reasoning effort `low`, difficulty `medium` (red herrings on). Each run is scored by a script against the scenario's ground truth, which is built in by construction: **correct** means the category and the culprit service both match. **Fix** says whether the proposed fix is the scenario's primary fix or an acceptable one, meaning one that also clears the alert.
 
-Prompt v1 listed the diagnosis categories by name only. Prompt v2 defines each category by what is broken, not by what triggered it (see the write-up).
+Prompt v1 listed the diagnosis categories by name only. Prompt v2 defines each category by what is broken, not by what triggered it (see example 4, the ambiguous case, in the [README](../../README.md#examples)).
 
 ## Summary
 

@@ -1,6 +1,6 @@
 # Show & Tell draw entry: Week 1
 
-Answers for the draw form. The write-up is [`WRITEUP.md`](WRITEUP.md).
+Answers for the draw form.
 
 - **Framework used:** LangGraph, with LiteLLM behind my own `LLMClient`. The model is Gemini 3.8 Flash.
 - **Use case and architecture:**

@@ -374,12 +374,11 @@ RESPONDER_TRACE_DIR=reports/week2/sample-traces just ui    # replay: approve, de
 
 | Artifact | Where |
 | --- | --- |
-| Each harness piece and the failure it prevents | [What the harness adds](#what-the-harness-adds), [Safety design](#safety-design), [`WRITEUP-technical.md`](reports/week2/WRITEUP-technical.md) |
+| Each harness piece and the failure it prevents | [What the harness adds](#what-the-harness-adds), [Safety design](#safety-design) |
 | Every real-model run on Gemini, scored against ground truth: full loop, golden set, injection | [`reports/week2/RUNS.md`](reports/week2/RUNS.md) |
 | Sample traces: approve → resolved, deny, wrong fix → retry → resolved, injection ignored | [`reports/week2/sample-traces/`](reports/week2/sample-traces/) |
 | LangGraph with the harness: `interrupt()`, the checkpointer, what stayed out of the graph | [`DECISIONS.md`](DECISIONS.md) section 4 |
 | Demo script and fallback | [`reports/week2/DEMO.md`](reports/week2/DEMO.md) |
-| Write-ups, for general and technical readers | [`WRITEUP.md`](reports/week2/WRITEUP.md), [`WRITEUP-technical.md`](reports/week2/WRITEUP-technical.md) |
 
 ## Week 1 evidence
 
@@ -404,7 +403,6 @@ RESPONDER_TRACE_DIR=reports/week1/sample-traces just ui    # replay real Gemini 
 | Every real-model run, scored against ground truth | [`reports/week1/RUNS.md`](reports/week1/RUNS.md) |
 | Sample traces: good runs, a failed run, the ambiguous case before and after the fix | [`reports/week1/sample-traces/`](reports/week1/sample-traces/) |
 | The seven new incident types on a real model (prompt v3), and one trace per incident | [`reports/week2/RUNS.md`](reports/week2/RUNS.md), [`reports/week2/sample-traces/`](reports/week2/sample-traces/) |
-| Write-ups, for general and technical readers | [`WRITEUP.md`](reports/week1/WRITEUP.md), [`WRITEUP-technical.md`](reports/week1/WRITEUP-technical.md) |
 | Demo video | [video link] |
 
 ## Tools
@@ -563,7 +561,7 @@ runbooks/           one SKILL.md per symptom family, loaded on demand
 evals/golden.yaml   the golden set: fixed incidents with written answers
 tests/              unit, integration, property, security, live
 DECISIONS.md        framework choice, spikes, trade-offs, reflection
-reports/            what each week shipped: write-ups, real-model runs, sample traces, demo
+reports/            what each week shipped: real-model runs, sample traces, demo script
 ```
 
 ## Words used here
