@@ -6,9 +6,37 @@ When an alert fires, the on-call engineer has to dig through logs, metrics and r
 
 It runs against a **simulated** system: four services and ten kinds of incident. It never touches real systems, logs or credentials.
 
+![A resolved run in the UI: the alert, the diagnosis, and the approved rollback, with the verify chart showing memory back under the threshold](assets/screenshots/run-resolved.png)
+
+*A resolved run in the UI. The alert fired at 91.54% memory, the agent named a memory leak from a deploy, and a person approved rolling it back. Verify then read the alert metric for 5 minutes: memory fell to 48.94%, under the 90% threshold, so the run counts as resolved.*
+
 > **Reviewers:** [At a glance](#at-a-glance) has the status, [Results so far](#results-so-far) the real-model numbers, and [Week 2 evidence](#week-2-evidence) and [Week 1 evidence](#week-1-evidence) the commands and files to check them yourself.
 
-**Contents:** [At a glance](#at-a-glance) · [The problem](#the-problem) · [How a run works](#how-a-run-works) · [Why LangGraph](#why-langgraph) · [What the harness adds](#what-the-harness-adds) · [Try it](#try-it) · [Using it](#using-it) · [Safety design](#safety-design) · [The incidents](#the-incidents) · [Examples](#examples) · [Results so far](#results-so-far) · [Tools](#tools) · [Configuration](#configuration) · [Development](#development) · [Words used here](#words-used-here)
+## Contents
+
+**What it is**
+- [At a glance](#at-a-glance)
+- [The problem](#the-problem) and [why an agent](#why-an-agent)
+- [How a run works](#how-a-run-works): [the graph](#the-graph), [how a run ends](#how-a-run-ends), [under the hood](#under-the-hood)
+- [Why LangGraph](#why-langgraph)
+- [What the harness adds](#what-the-harness-adds)
+
+**Try it and use it**
+- [Try it](#try-it): [offline in two minutes](#offline-in-two-minutes-no-api-key-no-cost), [what you will see](#what-you-will-see), [with a real model](#run-with-a-real-model)
+- [Using it](#using-it): [CLI](#cli), [UI](#ui), [traces](#traces), [self-hosting Langfuse](#self-hosting-langfuse)
+
+**How it behaves**
+- [Safety design](#safety-design)
+- [The incidents](#the-incidents): [faults](#faults), [twins that look alike](#twins-incidents-that-look-alike)
+- [Examples](#examples): [the harder case, step by step](#the-harder-case-step-by-step)
+
+**Checking the claims**
+- [Results so far](#results-so-far)
+- [Week 2 evidence](#week-2-evidence) and [Week 1 evidence](#week-1-evidence)
+
+**Reference**
+- [Tools](#tools), [Configuration](#configuration), [Development](#development) and its [layout](#layout)
+- [Words used here](#words-used-here) and [Ground rules](#ground-rules)
 
 ## At a glance
 
@@ -252,6 +280,10 @@ Exit codes:
 - **Dig in:** tabs hold the timeline of every model call, tool call and harness step; the metric charts against the alert threshold; the cited evidence, each opening on the exact log line or metric window; and the run's model, tokens and cost.
 - **Replay:** any saved trace from `traces/` renders the same view as a live run, fix cards included. A run left waiting shows its approval card without buttons.
 
+![The Evidence tab: four cited items, a deploy, a metric window charted against the alert threshold, a config change and a log line](assets/screenshots/run-evidence.png)
+
+*The Evidence tab. Each claim in the diagnosis opens on exactly what it cites: here a deploy, a metric window charted against the alert threshold, a config change and a log line, each with the tool call it came from (`tc_1`, `tc_2` and so on).*
+
 ### Traces
 
 Every run writes `traces/<run_id>.jsonl`: one event per line for the run start, each graph node, every model call (with tokens and cost), every tool call and result, budget checks and the result.
@@ -418,7 +450,6 @@ RESPONDER_TRACE_DIR=reports/week1/sample-traces just ui    # replay real Gemini 
 | Every real-model run, scored against ground truth | [`reports/week1/RUNS.md`](reports/week1/RUNS.md) |
 | Sample traces: good runs, a failed run, the ambiguous case before and after the fix | [`reports/week1/sample-traces/`](reports/week1/sample-traces/) |
 | The seven new incident types on a real model (prompt v3), and one trace per incident | [`reports/week2/RUNS.md`](reports/week2/RUNS.md), [`reports/week2/sample-traces/`](reports/week2/sample-traces/) |
-| Demo video | [video link] |
 
 ## Tools
 
@@ -573,6 +604,7 @@ src/responder/
 ├── incident.py     the one traced run path, shared by the CLI and the UI
 ├── settings.py     environment switches shared by the CLI and the UI
 └── cli.py          the `responder` command
+assets/screenshots/ UI screenshots used in this README
 config/             models.yaml, agent.yaml
 deploy/langfuse/    self-hosted Langfuse: Docker Compose stack and its secrets generator
 runbooks/           one SKILL.md per symptom family, loaded on demand
